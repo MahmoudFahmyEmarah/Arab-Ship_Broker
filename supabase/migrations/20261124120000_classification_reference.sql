@@ -408,6 +408,18 @@ begin
     from _merge g join public.commodities o on o.canonical_name = g.old_name
    where m.canonical_name = g.master_name and o.merged_into = m.id;
 
+  -- The name that did not survive is an alias of the one that did WHETHER OR NOT the platform had a row for
+  -- it. A database that never held "Corn" or "Scrap" (a rebuild from the repository, an older restore) would
+  -- otherwise not know the vault's own names at all — found on 25 Nov 2026 by running the resolver suite on a
+  -- database with a different catalogue.
+  update public.commodities m
+     set display_aliases = (
+           select coalesce(array_agg(distinct a order by a), '{}')
+             from unnest(coalesce(m.display_aliases, '{}') || g.names) a
+            where btrim(a) <> '' and lower(a) <> lower(m.canonical_name))
+    from (select master_name, array_agg(old_name) as names from _merge group by master_name) g
+   where m.canonical_name = g.master_name;
+
   -- 3 · platform-only names nothing uses are retired (kept as rows, so the DOWN can bring them back)
   update public.commodities c
      set is_active = false,
