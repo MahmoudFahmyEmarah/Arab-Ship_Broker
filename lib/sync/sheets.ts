@@ -173,6 +173,8 @@ export const SHEET_SPECS: SheetSpec[] = [
       // overwrite the revision the platform counts (it was mapped by mistake for one day, 24 Nov 2026)
       { header: "ASB_REV_NO", column: "rev_no", transform: intStrip },
       { header: "BROKER_ENTITY_ID", column: "broker_entity_id", transform: str },
+      // the alias key the row arrived under — kept beside the broker so a link or a merge can be undone exactly
+      { header: "SENDER_KEY", column: "sender_key", transform: str },
       { header: "LAST_SEEN_AT", column: "last_seen_at", transform: str },
       { header: "REFRESHED_AT", column: "refreshed_at", transform: str },
       // Classification (24 Nov 2026) — written onto the raw row by staging from the database's resolver

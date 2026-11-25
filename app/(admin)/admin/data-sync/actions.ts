@@ -1066,6 +1066,10 @@ export interface CommodityQueueRow {
   source: string;
   status: "pending" | "mapped" | "ignored";
   mapped_commodity_id: string | null;
+  /** how it was mapped (alias | new); null for entries resolved before 25 Nov 2026, which cannot be undone here */
+  resolution: "alias" | "new" | null;
+  /** the commodity it now resolves to */
+  mapped_name: string | null;
   created_at: string;
 }
 
@@ -1076,12 +1080,16 @@ export async function listCommodityQueue(
     const c = await adminClient();
     const { data, error } = await c
       .from("commodity_review_queue")
-      .select("id, raw_name, sample_ref, source, status, mapped_commodity_id, created_at")
+      .select("id, raw_name, sample_ref, source, status, mapped_commodity_id, resolution, created_at, commodities ( canonical_name )")
       .eq("status", status)
       .order("created_at", { ascending: false })
       .limit(500);
     if (error) return { success: false, error: error.message };
-    return { success: true, data: (data ?? []) as CommodityQueueRow[] };
+    const rows = ((data ?? []) as unknown as (Omit<CommodityQueueRow, "mapped_name"> & { commodities: { canonical_name?: string } | { canonical_name?: string }[] | null })[]).map((r) => {
+      const m = Array.isArray(r.commodities) ? r.commodities[0] : r.commodities;
+      return { id: r.id, raw_name: r.raw_name, sample_ref: r.sample_ref, source: r.source, status: r.status, mapped_commodity_id: r.mapped_commodity_id, resolution: r.resolution ?? null, mapped_name: m?.canonical_name ?? null, created_at: r.created_at };
+    });
+    return { success: true, data: rows };
   } catch (e) {
     return fail(e, "Could not read the review queue.");
   }
@@ -1101,52 +1109,9 @@ export async function countCommodityQueuePending(): Promise<number> {
   }
 }
 
-export interface ResolveCommodityInput {
-  canonical: string;
-  cargoType: string;
-  imsbc: string;
-  category?: string | null;
-  isGrain?: boolean;
-  isDg?: boolean;
-  notes?: string | null;
-}
-
-export async function resolveCommodityReview(
-  id: string,
-  input: ResolveCommodityInput,
-): Promise<Result<{ commodityId: string }>> {
-  if (!UUID_RE.test(id)) return { success: false, error: "Invalid queue id." };
-  if (!input.canonical?.trim()) return { success: false, error: "Canonical name is required." };
-  if (!input.cargoType || !input.imsbc) return { success: false, error: "Cargo type and IMSBC category are required." };
-  try {
-    const { c, actor, who } = await adminWrite();
-    // review gate: commodity (workstream E) — the mapping is a publication, strict and fail-closed
-    {
-      const gate = await validateRow(c, "commodities", { canonical_name: input.canonical.trim(), category_label: input.category ?? null, is_grain: input.isGrain ?? false, is_dg: input.isDg ?? false }, "review", { id: actor, name: "Manual Review commodity" }, true, { strict: true });
-      if (gate.blocked) {
-        const why = gate.issues.filter((i) => i.mode === "block").map((i) => `${i.rule_code} — ${i.message}`).join("; ");
-        return { success: false, error: `Refused by the data-quality gate: ${why}` };
-      }
-    }
-    const { data, error } = await c.rpc("resolve_commodity_review", {
-      p_id: id,
-      p_canonical: input.canonical.trim(),
-      p_cargo_type: input.cargoType,
-      p_imsbc: input.imsbc,
-      p_category: input.category ?? null,
-      p_is_grain: input.isGrain ?? false,
-      p_is_dg: input.isDg ?? false,
-      p_notes: input.notes ?? null,
-      p_actor: actor,
-    });
-    if (error) return { success: false, error: error.message };
-    await logAudit(c, { actor: who, action: "queue.commodity.resolve", targetKind: "queue", targetId: id, summary: `Mapped commodity → ${input.canonical.trim()} (${input.cargoType} · ${input.imsbc})`, detail: { ...input, commodityId: (data as { commodity_id: string }).commodity_id } });
-    revalidatePath("/admin/data-sync");
-    return { success: true, data: { commodityId: (data as { commodity_id: string }).commodity_id } };
-  } catch (e) {
-    return fail(e, "Could not resolve the commodity.");
-  }
-}
+// Mapping a queued name — as an alias of a commodity already held, or as a new commodity — lives in
+// review-actions.ts (mapCommodity / undoCommodityMapping, 25 Nov 2026). The form it replaced asked for a cargo
+// type and an IMSBC category, saved no alias and relinked nothing, so the same name failed again next sync.
 
 export async function ignoreCommodityReview(id: string): Promise<Result> {
   if (!UUID_RE.test(id)) return { success: false, error: "Invalid queue id." };
@@ -1165,21 +1130,22 @@ export async function ignoreCommodityReview(id: string): Promise<Result> {
   }
 }
 
-/** All four queue badges in one gated round trip. */
-export async function countQueues(): Promise<Result<{ commodities: number; vessels: number; ports: number; invalid: number }>> {
+/** All five queue badges in one gated round trip. */
+export async function countQueues(): Promise<Result<{ commodities: number; vessels: number; ports: number; invalid: number; senders: number }>> {
   try {
     const c = await adminClient();
     const batch = await latestReviewBatch(c);
     const head = { count: "exact" as const, head: true };
-    const [cc, vc, pc, ic] = await Promise.all([
+    const [cc, vc, pc, ic, sc] = await Promise.all([
       c.from("commodity_review_queue").select("id", head).eq("status", "pending"),
       c.from("vessel_review_queue").select("id", head).eq("status", "pending"),
       c.from("port_review_queue").select("id", head).eq("status", "pending"),
       batch
         ? c.from("sync_staged_row").select("id", head).eq("batch_id", batch.id).eq("classification", "invalid").eq("committed", false)
         : Promise.resolve({ count: 0 }),
+      c.from("broker_sender_queue").select("sender_key", head).eq("status", "pending"),
     ]);
-    return { success: true, data: { commodities: cc.count ?? 0, vessels: vc.count ?? 0, ports: pc.count ?? 0, invalid: ic.count ?? 0 } };
+    return { success: true, data: { commodities: cc.count ?? 0, vessels: vc.count ?? 0, ports: pc.count ?? 0, invalid: ic.count ?? 0, senders: sc.count ?? 0 } };
   } catch (e) {
     return fail(e, "Could not count the queues.");
   }

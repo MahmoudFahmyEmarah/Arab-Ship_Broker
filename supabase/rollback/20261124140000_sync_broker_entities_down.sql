@@ -24,6 +24,8 @@ drop function if exists public.fn_broker_queue_senders(jsonb);
 drop index if exists public.idx_sync_batch_file_sha256;
 alter table public.sync_batch drop column if exists file_sha256;
 
+drop index if exists public.idx_cargo_listings_sender_key;
+alter table public.cargo_listings drop column if exists sender_key;
 drop index if exists public.idx_cargo_listings_broker_entity;
 alter table public.cargo_listings drop column if exists broker_entity_id;
 

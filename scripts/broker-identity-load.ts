@@ -100,7 +100,7 @@ async function main() {
     const brokers = planIndex ?? await fetchBrokerIndex(sb);
     const ports = await fetchPortIndex(sb);
     const resolve = ports ? (t: string) => resolvePortLocode(t, ports) : undefined;
-    const rows: { id: string; identity_key: string; identity_near: string; broker_entity_id: string }[] = [];
+    const rows: { id: string; identity_key: string; identity_near: string; broker_entity_id: string; sender_key: string }[] = [];
     const groups = new Map<string, Listing[]>();
     let withBroker = 0;
     for (const l of listings) {
@@ -111,7 +111,7 @@ async function main() {
       const id = identityFromPayload(payload, raw, resolve);
       const brokerId = str(raw["BROKER_ENTITY_ID"]);
       if (brokerId) withBroker += 1;
-      rows.push({ id: l.id, identity_key: id?.key ?? "", identity_near: id ? nearKey(id) ?? "" : "", broker_entity_id: brokerId && !brokerId.startsWith("planned:") ? brokerId : "" });
+      rows.push({ id: l.id, identity_key: id?.key ?? "", identity_near: id ? nearKey(id) ?? "" : "", broker_entity_id: brokerId && !brokerId.startsWith("planned:") ? brokerId : "", sender_key: str(raw["SENDER_KEY"]) ?? "" });
       if (id) (groups.get(id.key) ?? groups.set(id.key, []).get(id.key)!).push(l);
     }
     const keyed = rows.filter((r) => r.identity_key).length;

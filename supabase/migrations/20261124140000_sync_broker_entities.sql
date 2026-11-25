@@ -14,6 +14,9 @@
 --                          provisional sender and the sender waits here to be linked; linking re-keys its
 --                          listings so they meet the other sources.
 --   cargo_listings.broker_entity_id   the broker the listing's identity was built on.
+--   cargo_listings.sender_key         the alias key the listing arrived under (a mail domain, an address, a phone
+--                                     number, a name) — kept beside the broker, so a link made in Manual Review
+--                                     can be undone and two merged brokers separated again, exactly.
 --   sync_batch.file_sha256            the checksum of an uploaded workbook, so the same file a second time
 --                                     is recognised before anything is parsed or staged.
 --   fn_sync_backfill_identity(jsonb)  one-time / on-link write of identity keys for stored listings. The keys
@@ -53,7 +56,11 @@ create table if not exists public.broker_aliases (
   source     text not null default 'admin',
   created_at timestamptz not null default now()
 );
+-- added by ALTER, not in the CREATE: a database that already has the table must get the column too
+alter table public.broker_aliases
+  add column if not exists origin_broker_id uuid references public.broker_entities(id) on delete set null;
 create index if not exists broker_aliases_broker_idx on public.broker_aliases (broker_id);
+comment on column public.broker_aliases.origin_broker_id is 'Set when a merge of two brokers moved this alias: the broker it belonged to before. Null = it has always belonged to broker_id. Lets a merge be undone.';
 comment on table public.broker_aliases is 'How a broker is written → the broker. alias_key is a sender key of lib/sync/identity.ts: d:<mail domain>, e:<address>, p:<phone digits>, n:<name reduced to letters and digits>. One key, one broker.';
 
 create table if not exists public.broker_sender_queue (
@@ -82,6 +89,9 @@ alter table public.cargo_listings
   add column if not exists broker_entity_id uuid references public.broker_entities(id) on delete set null;
 create index if not exists idx_cargo_listings_broker_entity on public.cargo_listings (broker_entity_id) where broker_entity_id is not null;
 comment on column public.cargo_listings.broker_entity_id is 'The controlled broker (broker_entities) this listing''s identity was built on. Null = the sender is not linked to a broker yet (see broker_sender_queue).';
+alter table public.cargo_listings add column if not exists sender_key text;
+create index if not exists idx_cargo_listings_sender_key on public.cargo_listings (sender_key) where sender_key is not null;
+comment on column public.cargo_listings.sender_key is 'The alias key the listing arrived under (d:<mail domain>, e:<address>, p:<phone digits>, n:<name>), whether or not it resolved to a broker. Not part of the identity; it records which sender a broker-keyed identity came from.';
 
 -- ── 2 · the same workbook twice ─────────────────────────────────────────────
 alter table public.sync_batch add column if not exists file_sha256 text;
@@ -112,8 +122,9 @@ revoke all on function public.fn_broker_queue_senders(jsonb) from public, anon, 
 grant execute on function public.fn_broker_queue_senders(jsonb) to service_role;
 
 -- ── 4 · store identity keys computed by the application ─────────────────────
--- p_rows: [{ id, identity_key, identity_near, broker_entity_id }]. Only these three columns are written, and
--- only this function may skip the row triggers for them: no updated_at bump, no match refresh, no claim sweep.
+-- p_rows: [{ id, identity_key, identity_near, broker_entity_id, sender_key? }]. Only these columns are written
+-- (sender_key only when the row carries it), and only the identity functions may skip the row triggers for
+-- them: no updated_at bump, no match refresh, no claim sweep.
 create or replace function public.fn_sync_backfill_identity(p_rows jsonb)
  returns integer language plpgsql volatile security definer set search_path to ''
 as $$
@@ -127,19 +138,21 @@ begin
      set identity_key     = nullif(r->>'identity_key', ''),
          identity_near    = nullif(r->>'identity_near', ''),
          broker_entity_id = nullif(r->>'broker_entity_id', '')::uuid,
+         sender_key       = case when r ? 'sender_key' then nullif(r->>'sender_key', '') else x.sender_key end,
          last_seen_at     = coalesce(x.last_seen_at, x.refreshed_at, x.created_at)
     from jsonb_array_elements(p_rows) r
    where x.id = (r->>'id')::uuid
      and (x.identity_key is distinct from nullif(r->>'identity_key', '')
        or x.identity_near is distinct from nullif(r->>'identity_near', '')
        or x.broker_entity_id is distinct from nullif(r->>'broker_entity_id', '')::uuid
+       or (r ? 'sender_key' and x.sender_key is distinct from nullif(r->>'sender_key', ''))
        or x.last_seen_at is null);
   get diagnostics n = row_count;
   alter table public.cargo_listings enable trigger user;
   return n;
 end;
 $$;
-comment on function public.fn_sync_backfill_identity(jsonb) is 'Stores identity keys the application computed for stored listings (lib/sync/identity.ts is the one definition). Writes identity_key, identity_near, broker_entity_id and a first last_seen_at only, with the row triggers off for the statement. Service-role only; meant for the one-time backfill and for re-keying after a sender is linked to a broker.';
+comment on function public.fn_sync_backfill_identity(jsonb) is 'Stores identity keys the application computed for stored listings (lib/sync/identity.ts is the one definition). Writes identity_key, identity_near, broker_entity_id, sender_key (when given) and a first last_seen_at only, with the row triggers off for the statement. Service-role only; meant for the one-time backfill and for re-keying after a sender is linked to a broker.';
 revoke all on function public.fn_sync_backfill_identity(jsonb) from public, anon, authenticated;
 grant execute on function public.fn_sync_backfill_identity(jsonb) to service_role;
 

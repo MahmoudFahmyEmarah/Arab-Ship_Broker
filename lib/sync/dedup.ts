@@ -248,13 +248,16 @@ export function settleSender(raw: RawRow, payload: RawRow, brokers: BrokerIndex 
   const facts: SenderFacts = from || name
     ? { from, name, company: str(payload["source_company"]) }
     : { brokerText: str(payload["broker"]), company: str(payload["source_company"]) };
-  const { brokerId } = resolveBroker(brokers, senderCandidates(facts));
+  const { brokerId, via } = resolveBroker(brokers, senderCandidates(facts));
   if (brokerId) {
     raw["BROKER_ENTITY_ID"] = brokerId;
     raw["_SENDER_KEY"] = `b:${brokerId}`;
+    // which alias answered: stored on the listing (sender_key), so the link can be undone for exactly its rows
+    raw["SENDER_KEY"] = via;
   } else {
     raw["_SENDER_KEY"] = provisionalSender(facts);
     raw["_SENDER_RAW"] = from ?? name ?? str(payload["broker"]) ?? str(payload["source_company"]);
+    raw["SENDER_KEY"] = str(raw["_SENDER_KEY"]);
   }
 }
 

@@ -143,6 +143,20 @@ export function parseIdentityKey(key: string | null | undefined): CargoIdentity 
   return { key: String(key), load: p[1], disch: p[2], commodity: p[3], sender: p[4], qtyMin: n(p[5]), qtyMax: n(p[6]) };
 }
 
+/**
+ * A stored key with one part replaced when it equals `from` (parts are counted from 1, as in SQL's split_part).
+ * The same rule as public.fn_identity_swap (migration 20261125100000): the commodity part of identity_key is 4
+ * and its sender part 5; in identity_near they are 2 and 3. Anything else comes back unchanged.
+ */
+export function swapIdentityPart(key: string | null | undefined, pos: number, from: string | null | undefined, to: string | null | undefined): string | null {
+  if (key == null) return null;
+  if (!from || !to) return key;
+  const p = key.split("|");
+  if (p[pos - 1] !== from) return key;
+  p[pos - 1] = to;
+  return p.join("|");
+}
+
 type Row = Record<string, unknown>;
 const str = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
 

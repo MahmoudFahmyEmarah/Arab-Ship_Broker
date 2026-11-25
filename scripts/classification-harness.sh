@@ -30,8 +30,9 @@ export HARNESS_PSQL="docker exec -i supabase_db_arab-ship-broker psql -U postgre
 M=supabase/migrations; R=supabase/rollback
 CHAIN=("$M/20261124100000_sync_dedup_ledger_identity.sql" "$M/20261124110000_classification_enums.sql"
        "$M/20261124120000_classification_reference.sql" "$M/20261124130000_classification_resolver.sql"
-       "$M/20261124140000_sync_broker_entities.sql")
-SMOKES=(supabase/tests/classification/resolver_contract_smoke.sql supabase/tests/data_sync/dedup_broker_smoke.sql)
+       "$M/20261124140000_sync_broker_entities.sql" "$M/20261125100000_review_senders_commodities.sql")
+SMOKES=(supabase/tests/classification/resolver_contract_smoke.sql supabase/tests/data_sync/dedup_broker_smoke.sql
+        supabase/tests/data_sync/review_senders_commodities_smoke.sql)
 
 if [ "$UP_ONLY" = 1 ]; then
   for f in "${CHAIN[@]}"; do
@@ -53,6 +54,7 @@ wrap() { # $1 down file  $2 guard statement
   printf '%s' "$out"
 }
 DOWNS=(
+  "$(wrap "$R/20261125100000_review_senders_commodities_down.sql" "set local asb.review_functions_down = 'confirmed:classification-harness';")"
   "$(wrap "$R/20261124140000_sync_broker_entities_down.sql" "set local asb.sync_broker_down = 'brokers-exported:classification-harness';")"
   "$(wrap "$R/20261124130000_classification_resolver_down.sql" "set local asb.classification_resolver_down = 'confirmed:classification-harness';")"
   "$(wrap "$R/20261124120000_classification_reference_down.sql" "set local asb.classification_reference_down = 'rules-exported:classification-harness';")"
