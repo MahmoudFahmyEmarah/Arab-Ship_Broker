@@ -7,6 +7,8 @@
 //           workbook's CM- ref and a circular's provisional EM-/WA- ref.
 //   DQ-U04  the same ship staged with an IMO and, in the queue, without one.
 
+import { identityFromPayload } from "./identity";
+
 export interface StagedLite {
   id: string;
   sheet: string;
@@ -15,6 +17,21 @@ export interface StagedLite {
   committed: boolean;
   payload: Record<string, unknown>;
   batch_id: string;
+  /** the raw row — carries the duplicate hold set at staging (_DUP_OF, _DUP_WHERE, _DUP_DECISION) */
+  raw?: Record<string, unknown> | null;
+}
+
+/** The live listing a held row was matched against, as much as the card shows. */
+export interface LiveCargoLite {
+  ref: string;
+  commodity_name: string | null;
+  qty_min_mt: number | null;
+  qty_max_mt: number | null;
+  load_port_name: string | null;
+  disch_port_name: string | null;
+  laycan_from: string | null;
+  laycan_to: string | null;
+  freight_idea_usd_mt: number | null;
 }
 
 export interface QueuedVesselLite {
@@ -25,9 +42,9 @@ export interface QueuedVesselLite {
 }
 
 export interface DupSide {
-  /** staged row id, or queue id for the IMO-less vessel side */
+  /** staged row id, queue id for the IMO-less vessel side, or the REF of a live listing */
   id: string;
-  origin: "staged" | "queue";
+  origin: "staged" | "queue" | "live";
   label: string;
   fields: [string, string][];
   keep: boolean;
@@ -39,14 +56,21 @@ export interface DupPair {
   title: string;
   why: string;
   sides: [DupSide, DupSide];
+  /** a row HELD at staging as a possible duplicate: it cannot be committed until a reviewer chooses Merge or
+   *  Keep both (owner ruling, 24 Nov 2026). The held row is the side with keep = false. */
+  hold?: boolean;
 }
 
 const norm = (v: unknown) => String(v ?? "").trim().toLowerCase().replace(/\s+/g, " ");
 const show = (v: unknown) => (v === null || v === undefined || v === "" ? "—" : String(v));
 
-/** The identity of a cargo, ignoring its ref — the same basis the provisional
- *  ref is minted from, so a CM- row and its EM- twin hash alike. */
+/** The identity of a cargo for pairing a workbook row with its circular twin: the pipeline's resolved identity
+ *  (lib/sync/identity.ts) WITHOUT the sender — the workbook names the broker, the circular carries a mail
+ *  address, and they are the same order — plus the laycan start. A row that says too little for an identity
+ *  falls back to its literal fields. */
 export function cargoIdentity(p: Record<string, unknown>): string {
+  const id = identityFromPayload(p);
+  if (id) return [id.load, id.disch, id.commodity, id.qtyMin ?? "", id.qtyMax ?? "", norm(p.laycan_from)].join("|");
   return [p.commodity_name, p.qty_min_mt, p.qty_max_mt, p.load_port_name, p.load_zone, p.disch_port_name, p.disch_zone, p.laycan_from, p.laycan_to]
     .map(norm).join("|");
 }
@@ -113,6 +137,41 @@ export function findCargoDuplicates(rows: StagedLite[]): DupPair[] {
         ],
       });
     }
+  }
+  return out;
+}
+
+/**
+ * Rows HELD at staging as a possible duplicate (lib/sync/dedup.ts): each becomes a card with the twin it was
+ * matched against — a live listing, or an earlier row of the same batch — as the side to keep. A row the
+ * reviewer already decided (Keep both), parked (Merge) or committed is no longer a card.
+ */
+export function findHeldDuplicates(rows: StagedLite[], live: Map<string, LiveCargoLite>): DupPair[] {
+  const byRef = new Map<string, StagedLite>();
+  for (const r of rows) if (r.sheet === "cargo" && r.business_key) byRef.set(r.business_key, r);
+  const out: DupPair[] = [];
+  for (const r of rows) {
+    if (r.sheet !== "cargo" || r.committed || r.classification === "unchanged") continue;
+    const dupOf = r.raw?.["_DUP_OF"];
+    if (typeof dupOf !== "string" || !dupOf || r.raw?.["_DUP_DECISION"] === "keep") continue;
+    const liveTwin = live.get(dupOf);
+    const stagedTwin = byRef.get(dupOf);
+    if (!liveTwin && !stagedTwin) continue;   // the twin is gone: nothing to compare with
+    const twinFields = liveTwin ? cargoFields({ ...liveTwin }) : cargoFields(stagedTwin!.payload);
+    const p = liveTwin ? { ...liveTwin } as Record<string, unknown> : stagedTwin!.payload;
+    out.push({
+      id: `hold:${r.id}`,
+      rule: "DQ-U03",
+      hold: true,
+      title: `${show(p.commodity_name)} · ${show(p.qty_min_mt)} MT · ${show(p.load_port_name)}`,
+      why: "Same sender, commodity and load port, about the same size and dates — held until you decide.",
+      sides: [
+        liveTwin
+          ? { id: dupOf, origin: "live", label: `Live listing · ${dupOf}`, fields: twinFields, keep: true }
+          : { id: stagedTwin!.id, origin: "staged", label: `This batch · ${dupOf}`, fields: twinFields, keep: true },
+        { id: r.id, origin: "staged", label: `Held · ${show(r.business_key)}`, fields: cargoFields(r.payload), keep: false },
+      ],
+    });
   }
   return out;
 }

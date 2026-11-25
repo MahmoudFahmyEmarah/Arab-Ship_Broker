@@ -165,12 +165,35 @@ export const SHEET_SPECS: SheetSpec[] = [
       { header: "DISCH_LOCODE_3", column: "disch_port_3_locode", transform: locode },
       { header: "DISCH_PORT_4", column: "disch_port_4_name", transform: str },
       { header: "DISCH_LOCODE_4", column: "disch_port_4_locode", transform: locode },
+      // Duplicate control (24 Nov 2026) — filled by staging (lib/sync/dedup.ts), never by a source: the cargo's
+      // identity, and for a circular's row its revision and when it was last seen.
+      { header: "IDENTITY_KEY", column: "identity_key", transform: str },
+      { header: "IDENTITY_NEAR", column: "identity_near", transform: str },
+      // ASB_REV_NO, not REV_NO: the vault workbook has its own REV_NO column, and a workbook upload must not
+      // overwrite the revision the platform counts (it was mapped by mistake for one day, 24 Nov 2026)
+      { header: "ASB_REV_NO", column: "rev_no", transform: intStrip },
+      { header: "BROKER_ENTITY_ID", column: "broker_entity_id", transform: str },
+      { header: "LAST_SEEN_AT", column: "last_seen_at", transform: str },
+      { header: "REFRESHED_AT", column: "refreshed_at", transform: str },
+      // Classification (24 Nov 2026) — written onto the raw row by staging from the database's resolver
+      // (lib/sync/classify.ts), never taken from a source: the same values the trigger stores at commit.
+      { header: "PACKING", column: "packing", transform: str },
+      { header: "ASB_REGIME", column: "asb_regime", transform: upper },
+      { header: "ASB_CODE", column: "asb_code", transform: str },
+      { header: "HAZARD_GROUP", column: "hazard_group", transform: str },
+      { header: "CSS_CATEGORY", column: "css_category", transform: str },
     ],
     // Laycan (SPOT/PPT → null + is_spot) and grain flag can't be a 1:1 column map.
     derive(payload, raw) {
       const lc = parseLaycan(raw["LAYCAN_FROM"] ?? null);
       payload["laycan_from"] = lc.date;
       payload["is_spot"] = lc.isSpot;
+      if (raw["_RESOLVED"] === true) {
+        // resolved by the database: the grain flag is regime = GRAIN, said either way (a bagged grain cargo
+        // must be able to LOSE the flag); an unknown commodity keeps whatever the listing has
+        if (raw["_UNMAPPED"] !== true) payload["is_grain_cargo"] = raw["_IS_GRAIN"] === true;
+        return;
+      }
       const regime = upper(raw["ASB_REGIME"] ?? null);
       if (regime === "GRAIN") payload["is_grain_cargo"] = true;
     },
@@ -178,7 +201,20 @@ export const SHEET_SPECS: SheetSpec[] = [
       const f: Flag[] = [];
       const ref = payload["ref"];
       const refStr = ref ? String(ref) : "";
-      if (refStr && PROVISIONAL_REF_RE.test(refStr))
+      // Duplicate control: a circular's row either continues a live record, or is a new order — and a new order
+      // that looks like another from the same sender is HELD (an error flag keeps it out of the commit) until a
+      // reviewer chooses Merge or Keep both in Review (owner ruling, 24 Nov 2026).
+      const recirculated = raw["_RECIRCULATED"];
+      const dupOf = raw["_DUP_OF"];
+      if (typeof dupOf === "string" && dupOf && raw["_DUP_DECISION"] !== "keep")
+        f.push({ level: "error", field: "ref", msg: raw["_DUP_KIND"] === "same"
+          ? `the same cargo is already listed as ${dupOf} — same broker, ports, commodity and quantity, seen inside the window. Choose Merge or Keep both in Review (DQ-U03)`
+          : `possible duplicate of ${dupOf} — same sender, commodity and load port, about the same size and dates. Choose Merge or Keep both in Review (DQ-U03)` });
+      else if (typeof dupOf === "string" && dupOf)
+        f.push({ level: "info", field: "ref", msg: `kept as a separate order from ${dupOf} by a reviewer` });
+      if (typeof recirculated === "string" && recirculated)
+        f.push({ level: "info", field: "ref", msg: `recirculated — the same cargo as ${recirculated}, seen again inside the window; the record continues (revision ${payload["rev_no"] ?? "?"})` });
+      else if (refStr && PROVISIONAL_REF_RE.test(refStr))
         f.push({ level: "info", field: "ref", msg: "provisional REF minted from email content — confirm or replace before/after commit" });
       else if (refStr && !REF_RE.test(refStr))
         f.push({ level: "warn", field: "ref", msg: `REF "${ref}" isn't CM-/P-/OUT-nnn` });
@@ -214,8 +250,18 @@ export const SHEET_SPECS: SheetSpec[] = [
           f.push({ level: "warn", field: col, msg: `laycan "${String(cell).trim()}" is not a real date — stored without it; correct it in Review` });
       }
       const regime = upper(raw["ASB_REGIME"] ?? null);
-      if (regime === "UNMAPPED")
-        f.push({ level: "info", field: "asb_regime", msg: "UNMAPPED — assign a regime in Manual Review" });
+      // what the resolver could not settle (lib/sync/classify.ts) — said in the reviewer's words
+      const resolveFlags = String(raw["_RESOLVE_FLAGS"] ?? "").split(",").filter(Boolean);
+      if (raw["_UNMAPPED"] === true || regime === "UNMAPPED")
+        f.push({ level: "info", field: "asb_regime", msg: "UNMAPPED — the commodity is not in the catalogue; nothing was classified. Map it in Manual Review" });
+      if (resolveFlags.includes("VERIFY_PACKING"))
+        f.push({ level: "warn", field: "packing", msg: "packing not stated — kept as Break Bulk under CSS-12 because the source says break bulk; state the packing (big bags, bags, pallets…) to settle the code" });
+      else if (resolveFlags.includes("PACKING_UNVERIFIED"))
+        f.push({ level: "info", field: "packing", msg: "packing not stated and this commodity has no default — Unverified" });
+      if (resolveFlags.includes("VERIFY"))
+        f.push({ level: "warn", field: "hazard_group", msg: "the IMSBC group depends on the grade — the more hazardous one was taken; verify against the shipper's declaration" });
+      if (resolveFlags.includes("MULTI_PARCEL"))
+        f.push({ level: "info", field: "cargo_type", msg: "multi-parcel — each parcel is its own cargo line; the cargo type here is the one stated, not derived" });
       return f;
     },
   },

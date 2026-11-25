@@ -198,16 +198,29 @@ export function DataSyncClient({
     [sheets],
   );
 
+  // the "Stage anyway" action of the already-synced notice calls the upload again; a ref avoids the callback
+  // naming itself
+  const handleFileRef = useRef<((file: File, force?: boolean) => Promise<void>) | null>(null);
   const handleFile = useCallback(
-    async (file: File) => {
+    async (file: File, force = false) => {
       if (!/\.xlsx$/i.test(file.name)) { toast.error("Upload the unified CargoMap .xlsx workbook."); return; }
       if (file.size > 10 * 1024 * 1024) { toast.error("Workbook is larger than 10 MB."); return; }
       setUploadState("parsing"); setUploadError(null);
       try {
         const fd = new FormData();
         fd.append("file", file);
+        if (force) fd.append("force", "1");
         const res = await fetch("/api/upload/cargomap", { method: "POST", body: fd });
         const json = await res.json().catch(() => ({}));
+        if (res.status === 409 && json?.alreadySynced) {
+          // the same file is already staged or synced: nothing was done; staging it again is the admin's call
+          setUploadState("idle");
+          toast.message(json.error ?? "This exact file was already synced.", {
+            duration: 15000,
+            action: { label: "Stage anyway", onClick: () => { void handleFileRef.current?.(file, true); } },
+          });
+          return;
+        }
         if (!res.ok) {
           const msg = json?.error ?? `Upload failed (${res.status}).`;
           setUploadState("error"); setUploadError(msg); toast.error(msg);
@@ -230,6 +243,7 @@ export function DataSyncClient({
     },
     [openBatch, router],
   );
+  useEffect(() => { handleFileRef.current = handleFile; }, [handleFile]);
 
   // ── commit / undo / discard ───────────────────────────────────────────────
   const doCommitSheet = async (sheetId: string) => {

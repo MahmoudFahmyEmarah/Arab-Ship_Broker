@@ -38,6 +38,9 @@ export function EmailSyncCard({ onDone, enabled, onEvent, nextRun, resumeFrom, o
   const [log, setLog] = useState<string[]>([]);
   const [showSample, setShowSample] = useState(false);
   const [sample, setSample] = useState("");
+  // Mail the sync has already processed is skipped (the message ledger). This tick sends it to the model again —
+  // for a new prompt or model — and is cleared after one run so it never stays on by accident.
+  const [reextract, setReextract] = useState(false);
   const logRef = useRef<HTMLDivElement>(null);
   // Start point for the fetch. Default = the last SUCCESSFUL sync (a failed
   // run never moves it); the admin can move it back to re-read older mail.
@@ -93,8 +96,10 @@ export function EmailSyncCard({ onDone, enabled, onEvent, nextRun, resumeFrom, o
     const timer = setTimeout(() => ceiling.abort(new Error(CEILING_MESSAGE)), CLIENT_CEILING_MS);
     try {
       const res = await fetch("/api/sync/email", {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: ceiling.signal,
+        // the re-extract tick rides on a live inbox run only, and only on this one (it is cleared below)
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(reextract && !body.sample ? { ...body, reextract: true } : body), signal: ceiling.signal,
       });
+      if (!body.sample) setReextract(false);
       if (!res.ok || !res.body) {
         const j = await res.json().catch(() => ({}));
         throw new Error(j.error ?? `Request failed (${res.status}).`);
@@ -197,6 +202,11 @@ export function EmailSyncCard({ onDone, enabled, onEvent, nextRun, resumeFrom, o
           </Btn>
         )}
       </div>
+      <label style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 12.5, color: reextract ? C.ink : C.ink3, cursor: running ? "default" : "pointer" }}
+        title="Mail already processed is normally skipped, so reading the same period twice creates no duplicates and costs nothing. Tick this only after changing the prompt or the model.">
+        <input type="checkbox" checked={reextract} disabled={running} onChange={(e) => setReextract(e.target.checked)} />
+        Re-extract mail already processed (reads it with the model again — this run only)
+      </label>
 
       {showSample && (
         <SamplePanel

@@ -9,7 +9,7 @@ import { OPEN_BATCH_STATUSES, batchActions, friendlyBatchError, gateChannelFor, 
 import { revalidatePath } from "next/cache";
 import { unstable_rethrow } from "next/navigation";
 import { validateRow } from "@/lib/dq/gate";
-import { findCargoDuplicates, findVesselDuplicates, mergePatch, type DupPair, type QueuedVesselLite, type StagedLite } from "@/lib/sync/dupes";
+import { findCargoDuplicates, findHeldDuplicates, findVesselDuplicates, mergePatch, type DupPair, type LiveCargoLite, type QueuedVesselLite, type StagedLite } from "@/lib/sync/dupes";
 import { sanitizeSearch, pickAllowedKeys } from "@/lib/sync/guards";
 import { logAudit, AUDIT_FAMILIES, type AuditRow } from "@/lib/admin/data-sync-audit";
 import type { ProcessSummary } from "@/lib/sync/whatsapp/process";
@@ -1832,16 +1832,31 @@ export async function findDuplicatePairs(batchId: string): Promise<Result<DupPai
     const ids = Array.from(new Set([batchId, ...((drafts ?? []) as { id: string }[]).map((b) => b.id)]));
     const [{ data: rows, error }, { data: queue }] = await Promise.all([
       c.from("sync_staged_row")
-        .select("id, sheet, business_key, classification, committed, payload, batch_id")
+        .select("id, sheet, business_key, classification, committed, payload, batch_id, raw")
         .in("batch_id", ids).in("sheet", ["cargo", "vessels"]).neq("classification", "unchanged")
         .limit(4000),
       c.from("vessel_review_queue").select("id, vessel_name, built, dwt_grain").eq("status", "pending").limit(500),
     ]);
     if (error) return { success: false, error: error.message };
     const staged = (rows ?? []) as StagedLite[];
+    // Rows of THIS batch held at staging as a possible duplicate (lib/sync/dedup.ts) come first: they cannot be
+    // committed until decided. Their twin is a live listing or an earlier row of the batch.
+    const inBatch = staged.filter((r) => r.batch_id === batchId);
+    const liveRefs = Array.from(new Set(inBatch
+      .filter((r) => r.raw?.["_DUP_WHERE"] === "live" && typeof r.raw?.["_DUP_OF"] === "string")
+      .map((r) => String(r.raw!["_DUP_OF"]))));
+    const live = new Map<string, LiveCargoLite>();
+    if (liveRefs.length) {
+      const { data: twins, error: tErr } = await c.from("cargo_listings")
+        .select("ref, commodity_name, qty_min_mt, qty_max_mt, load_port_name, disch_port_name, laycan_from, laycan_to, freight_idea_usd_mt")
+        .in("ref", liveRefs);
+      if (tErr) return { success: false, error: tErr.message };
+      for (const t of (twins ?? []) as LiveCargoLite[]) live.set(t.ref, t);
+    }
     const pairs = [
+      ...findHeldDuplicates(inBatch, live),
       ...findCargoDuplicates(staged),
-      ...findVesselDuplicates(staged.filter((r) => r.batch_id === batchId), (queue ?? []) as QueuedVesselLite[]),
+      ...findVesselDuplicates(inBatch, (queue ?? []) as QueuedVesselLite[]),
     ];
     return { success: true, data: pairs.slice(0, 40) };
   } catch (e) {
@@ -1893,6 +1908,73 @@ export async function mergeStagedRows(keepId: string, dropId: string, dropOrigin
     return { success: true, data: { filled } };
   } catch (e) {
     return fail(e, "Merge failed.");
+  }
+}
+
+/**
+ * Decide a row HELD at staging as a possible duplicate (owner ruling, 24 Nov 2026: such a row is never committed
+ * and never merged without a person).
+ *   keep  — it is a separate order: the hold is lifted, the row is validated and gated again and becomes a
+ *           normal new listing. The decision stays on the row.
+ *   merge — it is the same cargo: the row is parked ('unchanged' is never committed) with a note naming the
+ *           listing it duplicates. Reversible with Restore from the row drawer; nothing live is changed.
+ */
+export async function decideHeldDuplicate(rowId: string, decision: "keep" | "merge"): Promise<Result<{ classification: string; twin: string }>> {
+  if (!UUID_RE.test(rowId)) return { success: false, error: "Invalid row id." };
+  if (decision !== "keep" && decision !== "merge") return { success: false, error: "Choose Merge or Keep both." };
+  try {
+    const { c, who } = await adminWrite();
+    const { data: row, error } = await c.from("sync_staged_row")
+      .select("sheet, business_key, payload, raw, flags, committed, batch_id, sync_batch ( source )")
+      .eq("id", rowId).maybeSingle();
+    if (error) return { success: false, error: error.message };
+    if (!row) return { success: false, error: "Row not found." };
+    if (row.committed) return { success: false, error: "This row is already committed." };
+    const raw = { ...((row.raw ?? {}) as RawRow) };
+    const twin = typeof raw["_DUP_OF"] === "string" ? String(raw["_DUP_OF"]) : "";
+    if (!twin) return { success: false, error: "This row is not held as a possible duplicate." };
+    const spec = specById(row.sheet as string);
+    if (!spec) return { success: false, error: `Unknown sheet "${row.sheet}".` };
+    const batchId = (row as { batch_id: string }).batch_id;
+
+    let classification: string;
+    if (decision === "merge") {
+      const flags = [...((row.flags as Flag[]) ?? []).filter((f) => !f.msg.startsWith("merged into")),
+        { level: "info" as const, msg: `merged into ${twin}` }];
+      const { error: uErr } = await c.from("sync_staged_row").update({ classification: "unchanged", flags }).eq("id", rowId);
+      if (uErr) return { success: false, error: uErr.message };
+      classification = "unchanged";
+    } else {
+      raw["_DUP_DECISION"] = "keep";
+      const payload = (row.payload ?? {}) as RawRow;
+      // the same validation as staging (key → classify against live → required → validate), now with the decision
+      const flags: Flag[] = [];
+      const key = payload[spec.keyColumn];
+      const { data: existing } = await c.from(spec.targetTable).select("*").eq(spec.keyColumn, String(key ?? "")).maybeSingle();
+      const res = classify(payload, (existing ?? undefined) as Record<string, Cell> | undefined);
+      classification = res.classification;
+      if (classification === "new") {
+        for (const col of spec.columns) {
+          if (col.required && (payload[col.column] == null || payload[col.column] === ""))
+            flags.push({ level: "error", field: col.column, msg: `${col.column} is required for a new row` });
+        }
+      }
+      flags.push(...(spec.validate?.(payload, raw) ?? []));
+      if (flags.some((f) => f.level === "error")) classification = "invalid";
+      const { error: uErr } = await c.from("sync_staged_row").update({ raw, flags, diff: res.diff, classification }).eq("id", rowId);
+      if (uErr) return { success: false, error: uErr.message };
+      const batchSource = (row as { sync_batch?: { source?: string } | { source?: string }[] | null }).sync_batch;
+      const srcKind = Array.isArray(batchSource) ? batchSource[0]?.source : batchSource?.source;
+      const { error: gErr } = await c.rpc("fn_dq_gate_batch", { p_batch_id: batchId, p_channel: srcKind === "upload" ? "sync" : "pipeline", p_actor: "duplicate decision", p_row_id: rowId });
+      if (gErr) console.error("[data-sync] gate re-check:", gErr.message);
+      const { data: after } = await c.from("sync_staged_row").select("classification").eq("id", rowId).maybeSingle();
+      classification = (after as { classification?: string } | null)?.classification ?? classification;
+    }
+    await logAudit(c, { actor: who, action: decision === "merge" ? "row.merge" : "row.keep_both", targetKind: "staged_row", targetId: rowId, batchId, summary: decision === "merge" ? `Held row ${row.business_key ?? rowId.slice(0, 8)} merged into ${twin} (parked, not committed)` : `Held row ${row.business_key ?? rowId.slice(0, 8)} kept as a separate order from ${twin}`, detail: { rowId, twin, decision, classification } });
+    revalidatePath("/admin/data-sync");
+    return { success: true, data: { classification, twin } };
+  } catch (e) {
+    return fail(e, "Could not record the decision.");
   }
 }
 

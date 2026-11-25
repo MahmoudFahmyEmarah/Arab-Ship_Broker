@@ -14,6 +14,7 @@ import { NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/admin/require-admin";
 import { getSupabaseAdminClient } from "@/lib/supabase/admin";
 import { finaliseSignedUpload } from "@/lib/sync/upload-jobs";
+import { findPriorUpload, repeatUploadMessage } from "@/lib/sync/upload-repeat";
 import { logAudit, requestContext } from "@/lib/admin/data-sync-audit";
 
 export const runtime = "nodejs";
@@ -30,7 +31,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Not authorized." }, { status: 403 });
   }
 
-  let body: { jobId?: unknown; sizeBytes?: unknown; checksumSha256?: unknown };
+  let body: { jobId?: unknown; sizeBytes?: unknown; checksumSha256?: unknown; force?: unknown };
   try { body = (await req.json()) as typeof body; } catch { return NextResponse.json({ error: "Expected JSON with jobId, sizeBytes and checksumSha256." }, { status: 400 }); }
 
   const jobId = typeof body.jobId === "string" ? body.jobId : "";
@@ -41,8 +42,17 @@ export async function POST(req: Request) {
   if (!Number.isFinite(sizeBytes) || sizeBytes <= 0) return NextResponse.json({ error: "sizeBytes must be the number of bytes uploaded." }, { status: 400 });
 
   const supabase = getSupabaseAdminClient();
-  const res = await finaliseSignedUpload(supabase, { jobId, sizeBytes, checksum });
   const ctx = requestContext(req.headers);
+  // the same workbook again: stop before the job is made claimable (the unfinalised job is swept with the other
+  // abandoned uploads); `force: true` stages it anyway
+  if (body.force !== true) {
+    const prior = await findPriorUpload(supabase, checksum);
+    if (prior) {
+      await logAudit(supabase, { actor: { id: admin.rowId, name: admin.fullName }, ctx, action: "run.upload", targetKind: "batch", targetId: prior.batchId, batchId: prior.batchId, summary: `Upload of job ${jobId} stopped — the same file is already ${prior.status === "committed" ? "synced" : "staged"}`, detail: { job: jobId, checksum, prior } });
+      return NextResponse.json({ error: repeatUploadMessage(prior), alreadySynced: prior }, { status: 409 });
+    }
+  }
+  const res = await finaliseSignedUpload(supabase, { jobId, sizeBytes, checksum });
   if (!res.ok) {
     await logAudit(supabase, {
       actor: { id: admin.rowId, name: admin.fullName }, ctx, action: "run.upload", targetKind: "upload_job", targetId: jobId,

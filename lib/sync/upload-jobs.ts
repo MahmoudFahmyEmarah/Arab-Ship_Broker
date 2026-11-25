@@ -331,6 +331,7 @@ export async function processUploadJobs(
         label: `UP-${new Date().toISOString().slice(0, 10)}`,
         budgetMs: Math.max(5_000, Math.min(opts.perJobMs ?? remaining - 10_000, remaining - 10_000)),
         reuseBatchId: job.batch_id,          // B: the batch the claim reserved
+        fileSha256: job.checksum_sha256,     // so the same file is recognised on a later upload
       });
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);

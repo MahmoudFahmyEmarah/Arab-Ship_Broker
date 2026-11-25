@@ -1,19 +1,13 @@
 // Formatting helpers ported from the Claude design (asb/cards.jsx), typed.
 import { CargoView, CargoScope } from "./types";
 
-const GRAIN_COMMODITIES = new Set([
-  "Wheat",
-  "Corn",
-  "Barley",
-  "Rice",
-  "Sorghum",
-  "Soybean",
-  "Soybeans",
-]);
-
-export function cargoTypeLabel(c: Pick<CargoView, "commodity" | "type">): string {
-  if (c.commodity && GRAIN_COMMODITIES.has(c.commodity)) return "GRAIN";
+// The badge reads the listing's stored grain flag (is_grain_cargo), never the
+// commodity's name: a name list badged "Wheat" GRAIN and "Grain", "Corn (Maize)"
+// or "Peas" DRY BULK. GRAIN is a bulk regime, so grain that is bagged (Break Bulk)
+// keeps its cargo type on the badge.
+export function cargoTypeLabel(c: Pick<CargoView, "type" | "isGrain">): string {
   const t = (c.type || "").toLowerCase();
+  if (c.isGrain && t === "dry bulk") return "GRAIN";
   if (t === "dry bulk") return "DRY BULK";
   if (t === "break bulk") return "BREAK BULK";
   if (t === "project") return "PROJECT";

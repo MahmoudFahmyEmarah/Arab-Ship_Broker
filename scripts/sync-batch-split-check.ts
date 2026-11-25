@@ -226,7 +226,8 @@ async function main() {
     assert.match(run, /const deadlineUsed = \/SYNC_DEADLINE\/\.test\(firstError \?\? ""\);/, "a spent wall-clock budget gets retry advice");
     assert.match(run, /const splitBudget = \{ left: SPLIT_CALL_BUDGET \};/, "one split budget per run");
     assert.match(run, /\(what\) => emit\(\{ type: "log", msg: what \}\),\n        splitBudget,\n      \);/, "every batch shares the run's split budget");
-    assert.match(run, /d\.classifyAll\(supabase, emails, emit, t0 \+ budgetMs\)/, "the route budget reaches classification as an absolute deadline");
+    // 24 Nov 2026: the model reads only the messages the ledger does not already hold (plan.toClassify)
+    assert.match(run, /d\.classifyAll\(supabase, plan\.toClassify, emit, t0 \+ budgetMs\)/, "the route budget reaches classification as an absolute deadline");
   });
   console.log(`SYNC BATCH SPLIT: ${n} checks passed`);
   finished = true;

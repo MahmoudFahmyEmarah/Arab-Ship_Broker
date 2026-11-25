@@ -14,6 +14,8 @@ import { fetchPortIndex, resolvePortLocode } from "./ports";
 import { gateChannelFor } from "./batch-status";
 import { referencedPortCodes, unknownPortCodes } from "./ports-check";
 import { calendarDay } from "./normalize";
+import { applyCargoIdentity, type DedupOutcome } from "./dedup";
+import { resolveCargoRows } from "./classify";
 
 const CHUNK = 500;
 
@@ -194,6 +196,12 @@ async function enqueueVessels(
   }
 }
 
+/** A staged cargo row that must wait for its commodity to be mapped: the resolver did not know the name, and the
+ *  row would create a listing (an update of a listing already live is let through). */
+export function heldUnmapped(s: Pick<StagedRow, "sheet" | "classification" | "raw">): boolean {
+  return s.sheet === "cargo" && s.classification === "new" && (s.raw as RawRow)["_UNMAPPED"] === true;
+}
+
 export interface StageResult {
   batchId: string;
   label: string | null;
@@ -202,6 +210,10 @@ export interface StageResult {
   errors: { sheet: string; row: number; field?: string; msg: string }[];
   /** data-quality gate: rows blocked from commit / rows carrying warnings */
   gate?: { blocked: number; warned: number; rules: number };
+  /** duplicate control on the cargo sheet: recirculated, new, repeated in the batch, held */
+  dedup?: DedupOutcome;
+  /** the resolver on the cargo sheet: rows the catalogue knows, rows it does not, rows flagged to verify */
+  classified?: { matched: number; unmapped: number; verify: number };
 }
 
 export interface StageArgs {
@@ -222,6 +234,8 @@ export interface StageArgs {
    * an administrator has acted on it.
    */
   reuseBatchId?: string | null;
+  /** SHA-256 of the uploaded workbook, recorded on the batch so the same file is recognised next time. */
+  fileSha256?: string | null;
 }
 
 export async function stageBatch({
@@ -232,6 +246,7 @@ export async function stageBatch({
   label = null,
   budgetMs,
   reuseBatchId = null,
+  fileSha256 = null,
 }: StageArgs): Promise<StageResult> {
   const deadline = budgetMs ? Date.now() + budgetMs : null;
   const checkBudget = (where: string) => {
@@ -256,7 +271,7 @@ export async function stageBatch({
     if (dErr) throw new Error(`could not clear the previous attempt: ${dErr.message}`);
     const { error: uErr } = await dbRetry(() =>
       supabase.from("sync_batch")
-        .update({ source: source.kind, file_name: fileName, started_by: startedBy, label, status: "draft", counts: null, error: null })
+        .update({ source: source.kind, file_name: fileName, started_by: startedBy, label, status: "draft", counts: null, error: null, ...(fileSha256 ? { file_sha256: fileSha256.toLowerCase() } : {}) })
         .eq("id", reuseBatchId),
     );
     if (uErr) throw new Error(`could not reset the reserved batch: ${uErr.message}`);
@@ -267,7 +282,7 @@ export async function stageBatch({
     const { data: batch, error: batchErr } = await dbRetry(() =>
       supabase
         .from("sync_batch")
-        .insert({ source: source.kind, file_name: fileName, started_by: startedBy, label, status: "draft" })
+        .insert({ source: source.kind, file_name: fileName, started_by: startedBy, label, status: "draft", ...(fileSha256 ? { file_sha256: fileSha256.toLowerCase() } : {}) })
         .select("id")
         .single(),
     );
@@ -278,6 +293,8 @@ export async function stageBatch({
   const counts: Record<string, SheetCounts> = {};
   const totals = emptyCounts();
   const errors: StageResult["errors"] = [];
+  let dedup: DedupOutcome | undefined;
+  let classified: StageResult["classified"];
 
   try {
     const parsed = await source.parse();
@@ -302,6 +319,8 @@ export async function stageBatch({
       // fatal) — and also disables the unlinked→queue rule below so a
       // transient DB error cannot flood the review queue.
       let commodityIndex: CommodityIndex | null = null;
+      // the rows that go on to the diff — duplicate control may drop a row repeated inside this batch
+      let stageRows: RawRow[] = rows;
       if (sheet === "cargo") {
         // 2b · port resolution: circulars name ports ("Novo", "Constantza",
         // "Jeddah Port"); key them to the registry LOCODE here so the listing
@@ -333,11 +352,27 @@ export async function stageBatch({
             raw["COMMODITY_ID"] = res.commodityId;
           }
         }
+        // 2c · classification (24 Nov 2026): the database's resolver answers for the whole batch — packing,
+        // regime, code, hazard group, cargo type, family — and its answer replaces what the source said. It also
+        // links a name the catalogue knows by alias or by a merged name. Before the identity below, which is
+        // built on the resolved commodity.
+        checkBudget("classifying");
+        classified = await resolveCargoRows(supabase, rows);
+        // 2d · duplicate control (24 Nov 2026): with ports and commodities resolved, every row gets its identity
+        // and a circular's row its reference — the live record it continues, or one minted from the identity.
+        // Runs here, before the diff, so the row is compared with the record it really belongs to.
+        checkBudget("checking for duplicates");
+        const settled = await applyCargoIdentity(supabase, spec, rows, {
+          resolve: portIndex ? (token) => resolvePortLocode(token, portIndex) : undefined,
+          source: source.kind,
+        });
+        stageRows = settled.rows;
+        dedup = settled.outcome;
       }
 
       checkBudget(`reading ${sheet}`);
       // 2 · fetch existing live rows for this sheet's keys (chunked .in)
-      const mappedPayloads = rows.map((r) => mapRow(spec, r).payload);
+      const mappedPayloads = stageRows.map((r) => mapRow(spec, r).payload);
       const keys = Array.from(
         new Set(
           mappedPayloads
@@ -371,7 +406,7 @@ export async function stageBatch({
       }
 
       // 3 · build + persist staged rows
-      const built: StagedRow[] = rows.map((raw, i) => buildStagedRow(spec, raw, i + 1, existingByKey, null, previousByKey));
+      const built: StagedRow[] = stageRows.map((raw, i) => buildStagedRow(spec, raw, i + 1, existingByKey, null, previousByKey));
 
       // Phase 4: a port code the registry does not know makes the row invalid
       // HERE, with the field named — commit used to drop the code silently.
@@ -387,6 +422,12 @@ export async function stageBatch({
         for (const s of built) {
           for (const u of unknownPortCodes(s.payload, known, batchPortCodes)) {
             s.flags.push({ level: "error", field: u.field, msg: `port code ${u.code} is not in the registry — place it in Admin → Ports or correct the code` });
+          }
+          // A NEW listing under a commodity the catalogue does not know is held: it is not committed until the
+          // name is mapped in Manual Review (owner ruling, 24 Nov 2026). A row that updates a listing already
+          // live is not held — those stay live, flagged and queued.
+          if (heldUnmapped(s)) {
+            s.flags.push({ level: "error", field: "commodity_name", msg: `"${String(s.payload["commodity_name"] ?? "")}" is not in the commodity catalogue — map it in Manual Review → Commodities; this row is held until then` });
           }
           if (s.classification !== "invalid" && s.flags.some((f) => f.level === "error")) s.classification = "invalid";
         }
@@ -499,7 +540,7 @@ export async function stageBatch({
     //     could not — commit_sync_batch refuses the latter until it is re-run.
     await supabase.from("sync_batch").update({ counts, status: gate ? "gated" : "gate_failed" }).eq("id", batchId);
 
-    return { batchId, label, counts, totals, errors, gate };
+    return { batchId, label, counts, totals, errors, gate, dedup, classified };
   } catch (err) {
     await supabase
       .from("sync_batch")

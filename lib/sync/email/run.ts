@@ -17,6 +17,9 @@ import { recordsToSheets } from "./to-rows";
 import { SPLIT_CALL_BUDGET, classifyWithSplit, createLimiter, createModelCallCircuit, deadlineOnlyFailure, isSyncDeadline, isUnreadableReply, runAbortableCall } from "./batch-split";
 import type { ModelCallCircuit } from "./batch-split";
 import type { CargoRecord, EmailMsg, SyncEvent, SyncStepKey, SyncStepState, VesselRecord } from "./types";
+import { identityFromRecord } from "../identity";
+import { dedupSummary } from "../dedup";
+import { ledgerRows, loadLedger, markLedgerBatch, messageKey, planPage, recordExtractions, skipProcessedSetting } from "./ledger";
 
 type Emit = (e: SyncEvent) => void;
 const step = (emit: Emit, key: SyncStepKey, state: SyncStepState, detail?: string) => emit({ type: "step", key, state, detail });
@@ -63,9 +66,14 @@ export function splitLongEmail(e: EmailMsg): EmailMsg[] {
   return parts;
 }
 
-// Overlap/dedup keys — the same commercial facts extracted twice are one item.
+// Overlap/dedup keys — the same commercial facts extracted twice are one item. Cargo uses the pipeline's one
+// identity (lib/sync/identity.ts: places, commodity, sender, quantity — not the model's zone or laycan-end
+// wording) plus the laycan start, so two shipments listed in one message stay two. A record that says too little
+// to have an identity falls back to its literal fields.
 const norm = (v: unknown) => String(v ?? "").trim().toLowerCase();
-function cargoKey(c: CargoRecord): string {
+export function cargoKey(c: CargoRecord): string {
+  const id = identityFromRecord(c);
+  if (id) return `${id.key}#${norm(c.laycan_from)}`;
   return [c.commodity, c.qty_min_mt, c.qty_max_mt, c.load_port, c.load_zone, c.disch_port, c.disch_zone, c.laycan_from, c.laycan_to].map(norm).join("|");
 }
 function vesselKey(v: VesselRecord): string {
@@ -223,6 +231,7 @@ async function stageAndFinish(
   // governed market cards, never the circular's sender.
   const result = await stageBatch({ supabase, source, fileName, label, startedBy });
   step(emit, "stage", "done", `${result.totals.new} new · ${result.totals.updated} updated`);
+  if (result.dedup && cargo.length) emit({ type: "log", msg: `duplicate control: ${dedupSummary(result.dedup)}` });
   step(emit, "gate", "done", result.gate ? `${result.gate.blocked} blocked · ${result.gate.warned} warned · ${result.gate.rules} rules` : "gate did not run");
   if (announce) emit({ type: "done", batchId: result.batchId, totals: { ...result.totals, gateBlocked: result.gate?.blocked ?? 0, queued: result.totals.queued ?? 0 } });
   return result;
@@ -245,6 +254,11 @@ export interface RunDeps {
   getEmailCheckpoint: typeof getEmailCheckpoint;
   setEmailCheckpoint: typeof setEmailCheckpoint;
   releaseSyncRun: typeof releaseSyncRun;
+  // the message ledger (24 Nov 2026): which fetched messages the model still has to read
+  loadLedger: typeof loadLedger;
+  recordExtractions: typeof recordExtractions;
+  markLedgerBatch: typeof markLedgerBatch;
+  skipProcessedSetting: typeof skipProcessedSetting;
 }
 
 // Live IMAP sync of the configured circulation inbox.
@@ -262,10 +276,12 @@ export interface RunDeps {
 // A manual backfill (an explicit start point) never touches the natural
 // checkpoint at all — not the clock, not the UID (P1-1).
 export async function runEmailSync(
-  { supabase, limit, emit, startedBy = null, since: sinceOverride = null, owner = "admin", budgetMs = 240_000, maxPages = 6, deps = {} }:
-  { supabase: SupabaseClient; limit?: number; emit: Emit; startedBy?: string | null; since?: Date | null; owner?: string; budgetMs?: number; maxPages?: number; deps?: Partial<RunDeps> },
+  { supabase, limit, emit, startedBy = null, since: sinceOverride = null, owner = "admin", budgetMs = 240_000, maxPages = 6, reextract = false, deps = {} }:
+  { supabase: SupabaseClient; limit?: number; emit: Emit; startedBy?: string | null; since?: Date | null; owner?: string; budgetMs?: number; maxPages?: number;
+    /** read every fetched message with the model again, even one the ledger already holds (a new prompt or model) */
+    reextract?: boolean; deps?: Partial<RunDeps> },
 ): Promise<void> {
-  const d: RunDeps = { fetchCirculars, classifyAll, stageAndFinish, claimSyncRun, getEmailCheckpoint, setEmailCheckpoint, releaseSyncRun, ...deps };
+  const d: RunDeps = { fetchCirculars, classifyAll, stageAndFinish, claimSyncRun, getEmailCheckpoint, setEmailCheckpoint, releaseSyncRun, loadLedger, recordExtractions, markLedgerBatch, skipProcessedSetting, ...deps };
   emit({ type: "log", msg: "reading inbox connection…" });
   step(emit, "connect", "running");
   const { data: cfg, error } = await supabase
@@ -321,6 +337,10 @@ export async function runEmailSync(
       : `no prior sync — reading the last 7 days` });
 
     const totals: Totals = { new: 0, updated: 0, unchanged: 0, invalid: 0, errors: 0, gateBlocked: 0, queued: 0 };
+    const ledgerLog = (m: string) => emit({ type: "log", msg: m });
+    const skipProcessed = reextract ? false : await d.skipProcessedSetting(supabase);
+    if (reextract) emit({ type: "log", msg: "re-extract is on — every message is read by the model again, including mail already processed" });
+    let skippedMail = 0, restagedMail = 0;   // over the whole run, for the closing line
     let lastBatchId: string | null = null;
     let pages = 0;   // pages this run finished: classified in full, staged when they held records, checkpoint moved
     let slowestPageMs = 0;   // fetch through classification, over the pages this run finished
@@ -378,10 +398,20 @@ export async function runEmailSync(
         break;
       }
 
-      step(emit, "classify", "running", `${emails.length} email(s)`);
+      // The ledger decides which of these messages the model still has to read: mail whose records already sit in
+      // an open or committed batch is skipped, mail whose batch failed or was undone is staged again from the
+      // extraction stored the first time. Neither costs a model call (owner ruling, 24 Nov 2026).
+      const plan = planPage(emails, await d.loadLedger(supabase, emails.map(messageKey), ledgerLog), { reextract, skipProcessed });
+      skippedMail += plan.skipped; restagedMail += plan.restaged;
+      if (plan.skipped || plan.restaged) {
+        emit({ type: "log", msg: `page ${page}: ${plan.skipped} email(s) already processed — skipped${plan.restaged ? ` · ${plan.restaged} staged again from the stored extraction` : ""} · ${plan.toClassify.length} new for the model` });
+      }
+      step(emit, "classify", "running", `${plan.toClassify.length} email(s)${plan.skipped ? ` · ${plan.skipped} already processed` : ""}`);
       let classified: Awaited<ReturnType<typeof classifyAll>>;
       try {
-        classified = await d.classifyAll(supabase, emails, emit, t0 + budgetMs);
+        classified = plan.toClassify.length
+          ? await d.classifyAll(supabase, plan.toClassify, emit, t0 + budgetMs)
+          : { cargo: [], vessels: [], failed: 0, firstError: null, deadlineOnly: false };
       } catch (e) {
         const msg = e instanceof Error ? e.message : "classification failed";
         step(emit, "classify", "failed", msg);
@@ -389,7 +419,9 @@ export async function runEmailSync(
         emit({ type: "error", error: msg });
         return; // checkpoint stays — nothing was read by the model
       }
-      const { cargo, vessels, failed, firstError, deadlineOnly } = classified;
+      const { failed, firstError, deadlineOnly } = classified;
+      const cargo = [...classified.cargo, ...plan.restagedCargo];
+      const vessels = [...classified.vessels, ...plan.restagedVessels];
       if (deadlineOnly && pages > 0) {
         // Only the run's own deadline stopped this page, after earlier pages were staged and the checkpoint moved
         // through them: the run ends as it does at a page boundary, not as a failure. None of this page is staged and
@@ -436,13 +468,27 @@ export async function runEmailSync(
       }
       pages += 1;
       slowestPageMs = Math.max(slowestPageMs, Date.now() - pageT0);
+      // Remember what the model returned for each message it just read — BEFORE staging, so a staging failure
+      // does not cost a second read of the same mail.
+      await d.recordExtractions(supabase, ledgerRows(plan.toClassify, classified.cargo, classified.vessels, plan.keyById, String(cfg.username)), ledgerLog);
       if (cargo.length || vessels.length) {
         let result: Awaited<ReturnType<typeof stageAndFinish>>;
         // a staging failure is thrown to the route; a backfill still hands the card its point first
         try { result = await d.stageAndFinish(supabase, cargo, vessels, `inbox:${cfg.username}`, emit, startedBy, false); } catch (e) { keepBackfillPoint(); throw e; }
-        if (result) { lastBatchId = result.batchId; Object.assign(totals, addTotals(totals, { ...result.totals, gateBlocked: result.gate?.blocked ?? 0 })); }
+        if (result) {
+          lastBatchId = result.batchId; Object.assign(totals, addTotals(totals, { ...result.totals, gateBlocked: result.gate?.blocked ?? 0 }));
+          // every message that contributed to this page's batch (read now, or restaged) is tied to it
+          const restagedIds = new Set([...plan.restagedCargo, ...plan.restagedVessels].map((r) => r.__src?.msgId));
+          const keys = emails
+            .filter((e) => plan.toClassify.includes(e) || restagedIds.has(e.id))
+            .map((e) => plan.keyById.get(e.id))
+            .filter((k): k is string => !!k);
+          await d.markLedgerBatch(supabase, keys, result.batchId, ledgerLog);
+        }
       } else {
-        emit({ type: "log", msg: `page ${page}: no cargo or vessel records in these ${emails.length} email(s)` });
+        emit({ type: "log", msg: plan.toClassify.length
+          ? `page ${page}: no cargo or vessel records in these ${plan.toClassify.length} email(s)`
+          : `page ${page}: nothing new — all ${emails.length} email(s) were already processed` });
       }
 
       // The page is staged: move the checkpoint through it. Throws when the
@@ -462,8 +508,11 @@ export async function runEmailSync(
     }
 
     if (pages > 0) {
+      if (skippedMail || restagedMail) emit({ type: "log", msg: `message ledger: ${skippedMail} email(s) skipped as already processed, ${restagedMail} staged again without a model call` });
       if (lastBatchId) emit({ type: "done", batchId: lastBatchId, totals });
-      else emit({ type: "empty", message: `No cargo or vessel records were found in the ${pages} page(s) read.` });
+      else emit({ type: "empty", message: skippedMail
+        ? `No new cargo or vessel records: ${skippedMail} email(s) in the ${pages} page(s) read were already processed.`
+        : `No cargo or vessel records were found in the ${pages} page(s) read.` });
     }
   } finally {
     await d.releaseSyncRun(supabase, "email", lease.leaseToken);
