@@ -5,7 +5,7 @@ import { SupabaseClient } from "@supabase/supabase-js";
 // the guard (also enforced by the cargo_parcels trigger, so a crafted request
 // can't bypass it). Data-driven from commodity_map / imsbc_codes / css_categories.
 
-export type CargoRegime = "GRAIN" | "IMSBC" | "CSS" | "UNMAPPED";
+export type CargoRegime = "GRAIN" | "IMSBC" | "CSS" | "UNMAPPED" | "MULTI-PARCEL";
 
 export interface ClassificationResult {
   regime: CargoRegime;

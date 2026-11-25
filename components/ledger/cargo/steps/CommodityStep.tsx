@@ -29,7 +29,9 @@ const srcMeta = (c: CommodityNameHit) => {
   return c.form === "break-bulk" ? "break-bulk" : "dry bulk";
 };
 
-const isMulti = (c: CommodityNameHit) => c.regime === "UNMAPPED";
+// A combined cargo ("Corn + Wheat") is not a commodity. The catalogue files it as MULTI-PARCEL since the
+// classification sync of 24 Nov 2026 (it was UNMAPPED before); both spellings mean the same thing here.
+const isMulti = (c: CommodityNameHit) => c.regime === "MULTI-PARCEL" || c.regime === "UNMAPPED";
 
 function ClsRow({ label, value, tone }: { label: string; value: string; tone?: string }) {
   return (
@@ -45,6 +47,7 @@ const REGIME_LABEL: Record<string, string> = {
   IMSBC: "IMSBC Code (solid bulk)",
   CSS: "CSS Code (break-bulk)",
   UNMAPPED: "Resolved on posting",
+  "MULTI-PARCEL": "Multi-parcel — each parcel is classified on its own",
 };
 
 function Classification({ name, readout }: { name: string; readout: ClassificationReadout | null }) {

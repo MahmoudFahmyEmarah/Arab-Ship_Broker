@@ -234,6 +234,9 @@ export function DataSyncClient({
           return;
         }
         toast.success(`Staged ${json.totals.new + json.totals.updated} changes for review.`);
+        // a sheet the platform reads but does not write (the classification rules) is said out loud, not dropped
+        for (const s of (json.notApplied ?? []) as { label: string; rows: number; reason: string }[])
+          toast.message(`${s.label}: ${s.rows} row(s) read, not applied — ${s.reason}.`, { duration: 12000 });
         const meta = await getBatch(json.batchId);
         if (meta.success && meta.data) { await openBatch(meta.data); router.refresh(); }
       } catch (e) {

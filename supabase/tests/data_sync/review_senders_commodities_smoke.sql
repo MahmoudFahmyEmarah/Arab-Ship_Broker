@@ -159,7 +159,9 @@ begin
   assert (r->>'listings_relinked')::int = 1 and (r->>'alias_added')::boolean and not (r->>'commodity_created')::boolean and jsonb_array_length(r->'skipped') = 0,
     format('the name becomes an alias and its listing is relinked (%s)', r);
   assert (r->>'cargo_type_changed')::int = 1, 'the listing was Break Bulk; wheat in bulk is Dry Bulk';
-  assert public.fn_classification_ref_version() = v_ver + 1 and (r->>'ref_version')::int = v_ver + 1, 'a change of the rules is a new reference version';
+  assert public.fn_classification_ref_version() > v_ver and (r->>'ref_version')::int = public.fn_classification_ref_version()
+     and (select count(*) from public.classification_ref_versions where version > v_ver) = 1, 'a change of the rules is ONE new reference version';
+  v_ver := public.fn_classification_ref_version() - 1;
   assert (select commodity_id = v_wheat and commodity_name = 'Wheat' and asb_regime::text = 'GRAIN' and cargo_type::text = 'Dry Bulk' and is_grain_cargo
                  and ref_version = v_ver + 1 and identity_key = 'v1|L:BGVAR||C:' || v_wheat || '|d:zzs.test|500|500'
                  and identity_near = 'L:BGVAR|C:' || v_wheat || '|d:zzs.test'

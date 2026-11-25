@@ -51,6 +51,9 @@ export interface SheetSpec {
   derive?: (payload: RawRow, raw: RawRow) => void;
   /** Extra cross-field validation beyond per-column required/type checks. */
   validate?: (payload: RawRow, raw: RawRow) => Flag[];
+  /** Set on a sheet whose rows must NOT be staged as writes: why, in words the reviewer reads. The sheet is
+   *  still recognised (it is not an "unknown tab"), counted and reported — nothing of it reaches a live table. */
+  notApplied?: string;
 }
 
 /** A single row after parse → map → diff → validate, ready to stage. */

@@ -45,7 +45,7 @@ export const ENUMS = {
   riskLevel: ["CLEAR", "LOW", "MEDIUM", "HIGH"],
   imsbc: ["Cat_A", "Cat_B", "Cat_C", "DG", "Non_DG"],
   loadTerms: ["FIO", "FIOT", "FIOST", "FIOS", "FIOS LSD", "Liner Terms", "FO", "FILO", "LIFO", "FLT"],
-  regime: ["GRAIN", "IMSBC", "CSS", "UNMAPPED"],
+  regime: ["GRAIN", "IMSBC", "CSS", "MULTI-PARCEL", "UNMAPPED"],
 } as const;
 
 export const PREVIEW_TABLES: PreviewTable[] = [

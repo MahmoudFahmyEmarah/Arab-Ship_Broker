@@ -214,6 +214,8 @@ export interface StageResult {
   dedup?: DedupOutcome;
   /** the resolver on the cargo sheet: rows the catalogue knows, rows it does not, rows flagged to verify */
   classified?: { matched: number; unmapped: number; verify: number };
+  /** sheets that were read but deliberately not staged (SheetSpec.notApplied), with how many rows and why */
+  notApplied?: { sheet: string; label: string; rows: number; reason: string }[];
 }
 
 export interface StageArgs {
@@ -295,6 +297,7 @@ export async function stageBatch({
   const errors: StageResult["errors"] = [];
   let dedup: DedupOutcome | undefined;
   let classified: StageResult["classified"];
+  const notApplied: NonNullable<StageResult["notApplied"]> = [];
 
   try {
     const parsed = await source.parse();
@@ -309,6 +312,11 @@ export async function stageBatch({
     for (const { sheet, rows } of parsed) {
       const spec = specById(sheet);
       if (!spec) continue;
+      // a sheet the platform reads but does not write (the classification rules): reported, never staged
+      if (spec.notApplied) {
+        if (rows.length) notApplied.push({ sheet, label: spec.label, rows: rows.length, reason: spec.notApplied });
+        continue;
+      }
       counts[sheet] = emptyCounts();
 
       // 2a · commodity normalization: split the packaging out of the raw
@@ -540,7 +548,7 @@ export async function stageBatch({
     //     could not — commit_sync_batch refuses the latter until it is re-run.
     await supabase.from("sync_batch").update({ counts, status: gate ? "gated" : "gate_failed" }).eq("id", batchId);
 
-    return { batchId, label, counts, totals, errors, gate, dedup, classified };
+    return { batchId, label, counts, totals, errors, gate, dedup, classified, ...(notApplied.length ? { notApplied } : {}) };
   } catch (err) {
     await supabase
       .from("sync_batch")

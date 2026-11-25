@@ -361,12 +361,19 @@ export const SHEET_SPECS: SheetSpec[] = [
   // ── 05_CLASS_MARKET_NAME → commodities (key: canonical_name) ─────────────
   // A market-name → regime resolver dictionary: columns are
   // market_name | regime | code | group/cat | note.
+  //
+  // NOT APPLIED since 26 Nov 2026. The platform is the source of the classification rules (owner ruling,
+  // 24 Nov 2026) and a workbook must not overwrite them: committed as it was mapped below, this sheet wrote
+  // the hazard letter into category_label — which holds the commodity FAMILY since the vault sync — and made
+  // every CSS commodity Break Bulk, Steel Scrap included. The sheet is still read; what it says differently
+  // from the platform is to be queued as proposed changes for the owner (the rules editor), never written.
   {
     id: "commodities",
     sheetNames: ["05_CLASS_MARKET_NAME", "05_CLASS", "COMMODITIES", "commodities"],
     label: "Commodities",
     targetTable: "commodities",
     keyColumn: "canonical_name",
+    notApplied: "the platform is the source of the classification rules — this sheet is not written to the catalogue",
     columns: [
       { header: "MARKET_NAME", aliases: ["COMMODITY", "CANONICAL_NAME", "NAME"], column: "canonical_name", transform: str, required: true },
       { header: "GROUP/CAT", aliases: ["CATEGORY", "CATEGORY_LABEL", "GROUP_CAT"], column: "category_label", transform: str },
