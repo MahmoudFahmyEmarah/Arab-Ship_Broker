@@ -27,6 +27,13 @@ export interface PreviewTable {
   searchCols: string[];
   columns: PreviewCol[];
   insertable?: boolean; // false → no Add button (rows come from posting flows / sync)
+  deletable?: boolean;  // false → no Delete (the classification catalogue: a commodity is retired, never deleted here)
+  /**
+   * The classification catalogue (owner ruling, 25 Nov 2026): an edit of one of these columns is NOT written —
+   * it is queued as a proposed rule change for the owner (Admin → Commodities → Proposed changes).
+   * Grid column → the rule field it states.
+   */
+  proposes?: Record<string, string>;
 }
 
 // ── enum vocabularies (from the live pg_enum types) ─────────────────────────
@@ -46,6 +53,9 @@ export const ENUMS = {
   imsbc: ["Cat_A", "Cat_B", "Cat_C", "DG", "Non_DG"],
   loadTerms: ["FIO", "FIOT", "FIOST", "FIOS", "FIOS LSD", "Liner Terms", "FO", "FILO", "LIFO", "FLT"],
   regime: ["GRAIN", "IMSBC", "CSS", "MULTI-PARCEL", "UNMAPPED"],
+  // what a classification RULE may say (UNMAPPED is the absence of one)
+  ruleRegime: ["GRAIN", "IMSBC", "CSS", "MULTI-PARCEL"],
+  hazardGroup: ["A", "B", "C", "A and B", "-"],
 } as const;
 
 export const PREVIEW_TABLES: PreviewTable[] = [
@@ -154,17 +164,30 @@ export const PREVIEW_TABLES: PreviewTable[] = [
     label: "Commodities",
     table: "commodities",
     keyCol: "canonical_name",
-    searchCols: ["canonical_name", "category_label"],
+    searchCols: ["canonical_name", "family", "official_code"],
+    deletable: false,
+    // the rule: proposed here, decided in Admin → Commodities
+    proposes: {
+      regime: "regime", official_code: "official_code", hazard_group: "hazard_group", family: "family", default_packing: "default_packing",
+      dry_css: "dry_css", is_active: "is_active", display_aliases: "display_aliases", ref_note: "ref_note",
+    },
     columns: [
       { col: "canonical_name", label: "Canonical name", type: "text", editable: false, w: 180 },
-      { col: "category_label", label: "Category", type: "text", nullable: true, w: 140 },
-      { col: "cargo_type", label: "Type", type: "enum", options: [...ENUMS.cargoType], required: true, def: "Dry Bulk", w: 120 },
-      { col: "imsbc_category", label: "IMSBC", type: "enum", options: [...ENUMS.imsbc], required: true, def: "Non_DG", w: 100 },
-      { col: "is_grain", label: "Grain", type: "bool", w: 74 },
-      { col: "is_dg", label: "DG", type: "bool", w: 66 },
+      { col: "regime", label: "Regime", type: "enum", options: [...ENUMS.ruleRegime], required: true, def: "IMSBC", w: 120 },
+      { col: "official_code", label: "Code", type: "text", required: true, w: 180 },
+      { col: "hazard_group", label: "IMSBC group", type: "enum", options: [...ENUMS.hazardGroup], nullable: true, w: 110 },
+      { col: "family", label: "Family", type: "text", required: true, w: 160 },
+      { col: "default_packing", label: "Default packing", type: "text", def: "Unverified", w: 130 },
+      { col: "dry_css", label: "CSS as dry bulk", type: "bool", w: 110 },
       { col: "is_active", label: "Active", type: "bool", def: true, w: 74 },
-      { col: "default_sf_m3t", label: "Def. SF", type: "num", nullable: true, w: 90 },
       { col: "display_aliases", label: "Aliases", type: "list", nullable: true, w: 200 },
+      { col: "ref_note", label: "Reference note", type: "text", nullable: true, w: 200 },
+      // derived from the rule by the platform — shown, never edited
+      { col: "cargo_type", label: "Type", type: "enum", options: [...ENUMS.cargoType], editable: false, w: 110 },
+      { col: "is_grain", label: "Grain", type: "bool", editable: false, w: 74 },
+      { col: "is_dg", label: "DG", type: "bool", editable: false, w: 66 },
+      // not a rule: written as before
+      { col: "default_sf_m3t", label: "Def. SF", type: "num", nullable: true, w: 90 },
     ],
   },
   // ── classification lookup tables (Broker Ledger reference layer) ──────────
@@ -174,12 +197,15 @@ export const PREVIEW_TABLES: PreviewTable[] = [
     table: "market_names",
     keyCol: "market_name",
     searchCols: ["market_name", "code", "group_or_cat"],
+    deletable: false,
+    // written only by the platform from the catalogue; what is said here is proposed for the name's commodity
+    proposes: { regime: "regime", code: "official_code", group_or_cat: "hazard_group" },
     columns: [
       { col: "market_name", label: "Market name", type: "text", editable: false, w: 180 },
-      { col: "regime", label: "Regime", type: "enum", options: [...ENUMS.regime], required: true, def: "IMSBC", w: 100 },
+      { col: "regime", label: "Regime", type: "enum", options: [...ENUMS.ruleRegime], required: true, def: "IMSBC", w: 120 },
       { col: "code", label: "Official name / code", type: "text", nullable: true, w: 190 },
-      { col: "group_or_cat", label: "Group / cat", type: "text", nullable: true, w: 110 },
-      { col: "note", label: "Note", type: "text", nullable: true, w: 180 },
+      { col: "group_or_cat", label: "Group / cat", type: "enum", options: [...ENUMS.hazardGroup], nullable: true, w: 110 },
+      { col: "note", label: "Note", type: "text", editable: false, w: 180 },
     ],
   },
   {

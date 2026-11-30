@@ -40,6 +40,7 @@ import { UploadCard } from "./UploadCard";
 import { Badge, Btn, Card, SectionLabel, toneForStatus, relTime, C } from "./ui";
 import { batchActions, batchStatusLabel, describeUndoConflicts, hasCommittedRows, isGateStale, isOpenBatch, isTerminalBatch, describeCommit, sheetsFullyCommitted } from "@/lib/sync/batch-status";
 import { explainJobFailure } from "@/lib/sync/job-failure";
+import { describeProposals, type ProposalCounts } from "@/lib/sync/rule-proposals";
 
 type SheetInfo = { id: string; label: string; table: string };
 type SheetCount = { new: number; updated: number; unchanged: number; invalid: number; errors: number };
@@ -235,8 +236,10 @@ export function DataSyncClient({
         }
         toast.success(`Staged ${json.totals.new + json.totals.updated} changes for review.`);
         // a sheet the platform reads but does not write (the classification rules) is said out loud, not dropped
-        for (const s of (json.notApplied ?? []) as { label: string; rows: number; reason: string }[])
-          toast.message(`${s.label}: ${s.rows} row(s) read, not applied — ${s.reason}.`, { duration: 12000 });
+        for (const s of (json.notApplied ?? []) as { label: string; rows: number; reason: string; proposals?: ProposalCounts; proposalError?: string }[]) {
+          if (s.proposalError) toast.warning(`${s.label}: ${s.rows} row(s) read, not applied — and its differences from the platform could not be queued for review: ${s.proposalError}`, { duration: 15000 });
+          else toast.message(`${s.label}: ${s.rows} row(s) read, not applied — ${s.proposals ? `${describeProposals(s.proposals)}.` : `${s.reason}.`}`, { duration: 12000 });
+        }
         const meta = await getBatch(json.batchId);
         if (meta.success && meta.data) { await openBatch(meta.data); router.refresh(); }
       } catch (e) {

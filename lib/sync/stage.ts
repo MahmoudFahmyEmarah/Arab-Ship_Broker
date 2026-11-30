@@ -16,6 +16,8 @@ import { referencedPortCodes, unknownPortCodes } from "./ports-check";
 import { calendarDay } from "./normalize";
 import { applyCargoIdentity, type DedupOutcome } from "./dedup";
 import { resolveCargoRows } from "./classify";
+import { sheetStatements } from "./classification-clean";
+import { queueRuleProposals, type ProposalCounts } from "./rule-proposals";
 
 const CHUNK = 500;
 
@@ -215,7 +217,7 @@ export interface StageResult {
   /** the resolver on the cargo sheet: rows the catalogue knows, rows it does not, rows flagged to verify */
   classified?: { matched: number; unmapped: number; verify: number };
   /** sheets that were read but deliberately not staged (SheetSpec.notApplied), with how many rows and why */
-  notApplied?: { sheet: string; label: string; rows: number; reason: string }[];
+  notApplied?: { sheet: string; label: string; rows: number; reason: string; /** the classification sheet: what its rows did in the proposal queue */ proposals?: ProposalCounts; proposalError?: string }[];
 }
 
 export interface StageArgs {
@@ -298,6 +300,7 @@ export async function stageBatch({
   let dedup: DedupOutcome | undefined;
   let classified: StageResult["classified"];
   const notApplied: NonNullable<StageResult["notApplied"]> = [];
+  let ruleRows: Record<string, unknown>[] | null = null;
 
   try {
     const parsed = await source.parse();
@@ -314,7 +317,11 @@ export async function stageBatch({
       if (!spec) continue;
       // a sheet the platform reads but does not write (the classification rules): reported, never staged
       if (spec.notApplied) {
-        if (rows.length) notApplied.push({ sheet, label: spec.label, rows: rows.length, reason: spec.notApplied });
+        if (rows.length) {
+          notApplied.push({ sheet, label: spec.label, rows: rows.length, reason: spec.notApplied });
+          // the classification sheet: what it says is handed to the proposal queue once the batch has staged (5)
+          if (sheet === "commodities") ruleRows = rows as Record<string, unknown>[];
+        }
         continue;
       }
       counts[sheet] = emptyCounts();
@@ -547,6 +554,21 @@ export async function stageBatch({
     //     2026): 'gated' when the data-quality gate ran, 'gate_failed' when it
     //     could not — commit_sync_batch refuses the latter until it is re-run.
     await supabase.from("sync_batch").update({ counts, status: gate ? "gated" : "gate_failed" }).eq("id", batchId);
+
+    // 5 · the classification sheet. What it says differently from the platform is queued for the owner
+    //     (Admin → Commodities → Proposed changes), never written — and only now, when the batch has staged:
+    //     a workbook whose staging failed has said nothing yet. A queue that cannot be reached is reported; it
+    //     does not undo the staging. (A retried attempt hands the same statements again; the queue counts a
+    //     statement it already holds as seen once more, it never queues it twice.)
+    if (ruleRows) {
+      const entry = notApplied.find((n) => n.sheet === "commodities");
+      try {
+        const proposals = await queueRuleProposals(supabase, sheetStatements(ruleRows).statements, "workbook", { batchId, actor: startedBy });
+        if (entry) entry.proposals = proposals;
+      } catch (e) {
+        if (entry) entry.proposalError = e instanceof Error ? e.message : "the rule differences could not be queued";
+      }
+    }
 
     return { batchId, label, counts, totals, errors, gate, dedup, classified, ...(notApplied.length ? { notApplied } : {}) };
   } catch (err) {

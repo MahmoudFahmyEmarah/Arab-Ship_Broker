@@ -185,6 +185,13 @@ begin
   assert (select commodity_id is null and 'UNMAPPED' = any (resolve_flags) from public.cargo_listings where id = v_l4), 'a listing under an unknown name';
   r := public.fn_commodity_rule_preview(v_c, '{"display_aliases":["ZZ Sugarine Raw"]}'::jsonb);
   assert (r->>'newly_matching')::int = 1 and r->'aliases_added' ? 'ZZ Sugarine Raw', format('the preview counts the listing the new alias would pick up (%s)', r);
+  assert (r->'listings'->>'would_change')::int = 0 and (r->'listings'->>'cargo_type')::int = 0 and r->'listings' ? 'differs' and r->'listings'->'sample_refs' = '[]'::jsonb,
+    format('an alias is not a field a listing is classified by: the preview says it re-classifies none, as the apply does (%s)', r->'listings');
+  r := public.fn_commodity_rule_preview(v_c, '{"canonical_name":"ZZ Sugarine Raw"}'::jsonb);
+  assert jsonb_array_length(r->'errors') = 0 and (r->>'newly_matching')::int = 1,
+    format('a rename is counted too: the listing that carries the new name unmapped would be linked (%s)', r);
+  r := public.fn_commodity_rule_preview(v_c, '{"is_active":false,"display_aliases":["ZZ Sugarine Raw"]}'::jsonb);
+  assert (r->>'newly_matching')::int = 0, format('a commodity being retired links nothing (%s)', r);
   r := public.fn_commodity_rule_apply(v_c, '{"display_aliases":["ZZ Sugarine Raw", " zz sugarine raw ", "ZZ Sugarine"]}'::jsonb, 'raw sugarine is sugarine', null, v_admin);
   assert r->>'kind' = 'aliases' and (r->>'listings_linked')::int = 1 and (select display_aliases = array['ZZ Sugarine Raw'] from public.commodities where id = v_c),
     format('one alias is kept of the three spellings sent (a repeat and the commodity''s own name are dropped) (%s)', r);

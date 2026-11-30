@@ -675,6 +675,11 @@ declare
   v     jsonb;
   v_ids uuid[];
   o     jsonb;
+  -- the same two tests fn_commodity_rule_apply makes: does this change re-classify the commodity's listings,
+  -- and which names does the commodity start answering to (the listings that carry them unmapped are linked)
+  RULE_FIELDS constant text[] := array['regime', 'official_code', 'hazard_group', 'default_packing', 'dry_css', 'cargo_type', 'canonical_name', 'family', 'ref_note'];
+  v_re    boolean;
+  v_names text[];
 begin
   if p_id is not null then
     select * into c_old from public.commodities where id = p_id;
@@ -688,16 +693,25 @@ begin
   end if;
   c_new := jsonb_populate_record(c_old, v->'row');
   v_ids := case when p_id is null then '{}'::uuid[] else public.fn_commodity_family_ids(p_id) end;
+  v_re  := p_id is not null and array(select jsonb_array_elements_text(v->'fields')) && RULE_FIELDS;
+  v_names := case
+    when p_id is null or not coalesce(c_old.is_active, false) then array[c_new.canonical_name] || coalesce(c_new.display_aliases, '{}')   -- new, or back in use
+    when lower(c_old.canonical_name) <> lower(c_new.canonical_name) then array[c_new.canonical_name] || array(select jsonb_array_elements_text(v->'aliases_added'))   -- renamed
+    else array(select jsonb_array_elements_text(v->'aliases_added')) end;
 
   select jsonb_build_object(
            'listings', count(*),
            'open', count(*) filter (where s.status in ('IN', 'PARTIAL')),
-           'would_change', count(*) filter (where s.differs),
-           'cargo_type', count(*) filter (where s.cargo_type is distinct from s.r->>'cargo_type'),
-           'grain', count(*) filter (where s.is_grain is distinct from coalesce((s.r->>'is_grain')::boolean, false)),
-           'regime', count(*) filter (where s.regime is distinct from s.r->>'regime' or s.code is distinct from s.r->>'code'),
-           'packing', count(*) filter (where s.packing is distinct from s.r->>'packing'),
-           'sample_refs', coalesce((jsonb_agg(s.ref order by s.created_at desc) filter (where s.differs and s.ref is not null)), '[]'::jsonb))
+           -- would_change: what THIS change re-classifies — nothing when it touches no field a listing is classified by
+           -- (an alias, a retirement). differs: every listing not at what the rule would say, whatever the change —
+           -- what a revert, which always re-classifies, brings into line.
+           'would_change', count(*) filter (where v_re and s.differs),
+           'differs', count(*) filter (where s.differs),
+           'cargo_type', count(*) filter (where v_re and s.cargo_type is distinct from s.r->>'cargo_type'),
+           'grain', count(*) filter (where v_re and s.is_grain is distinct from coalesce((s.r->>'is_grain')::boolean, false)),
+           'regime', count(*) filter (where v_re and (s.regime is distinct from s.r->>'regime' or s.code is distinct from s.r->>'code')),
+           'packing', count(*) filter (where v_re and s.packing is distinct from s.r->>'packing'),
+           'sample_refs', coalesce((jsonb_agg(s.ref order by s.created_at desc) filter (where v_re and s.differs and s.ref is not null)), '[]'::jsonb))
     into o
     from (select l.ref, l.status::text as status, l.created_at, l.cargo_type::text as cargo_type, coalesce(l.is_grain_cargo, false) as is_grain,
                  l.asb_regime::text as regime, l.asb_code as code, l.packing,
@@ -711,10 +725,11 @@ begin
     'rule_rev', coalesce(c_old.rule_rev, 0),
     'row', (v->'row') - 'created_at' - 'updated_at',
     'listings', o || jsonb_build_object('sample_refs', coalesce((select jsonb_agg(x) from (select x from jsonb_array_elements(o->'sample_refs') x limit 5) q), '[]'::jsonb)),
-    -- names added now: the listings and queued names that would be picked up by them (future messages aside)
+    -- the names the commodity starts answering to (an added alias; the new name of a rename; every name of a new
+    -- commodity or of one brought back into use): the listings that carry one and no commodity yet would be linked
     'newly_matching', (select count(*) from public.cargo_listings l
-                        where l.commodity_id is null
-                          and exists (select 1 from jsonb_array_elements_text((v->'aliases_added') || case when p_id is null then jsonb_build_array(c_new.canonical_name) else '[]'::jsonb end) a
+                        where l.commodity_id is null and c_new.is_active
+                          and exists (select 1 from unnest(v_names) a
                                        where lower(btrim(l.commodity_name)) = lower(a) or split_part(l.identity_key, '|', 4) = 'N:' || public.fn_commodity_name_key(a))),
     'staged_rows', (select count(*) from public.sync_staged_row s join public.sync_batch b on b.id = s.batch_id
                      where s.sheet = 'cargo' and s.committed = false and b.status in ('draft', 'gated', 'gate_failed', 'partial', 'failed')

@@ -23,6 +23,7 @@ import {
 } from "@/app/(admin)/admin/data-sync/actions";
 import { Btn, Card, Chip, SectionLabel, C, btn, cell } from "./ui";
 import { describeUndoConflicts } from "@/lib/sync/batch-status";
+import { describeProposals } from "@/lib/sync/rule-proposals";
 
 // Saved views are a per-viewer convenience (name → search string, per table),
 // kept in localStorage — nothing server-side, nothing shared.
@@ -194,7 +195,7 @@ export function PreviewView() {
               {selected.size} selected · one transaction, one undo group
             </span>
             <Btn kind="accent" icon={<Pencil size={14} />} onClick={() => setBulkOpen(true)}>Bulk field edit</Btn>
-            <Btn kind="danger" icon={<Trash2 size={14} />} busy={bulkDeleting} onClick={doBulkDelete}>Delete selected</Btn>
+            {t.deletable !== false && <Btn kind="danger" icon={<Trash2 size={14} />} busy={bulkDeleting} onClick={doBulkDelete}>Delete selected</Btn>}
             <Btn kind="ghost" className="ds-push" onClick={() => setSelected(new Set())}>Clear</Btn>
           </div>
         )}
@@ -208,8 +209,8 @@ export function PreviewView() {
                     <input type="checkbox" checked={allOnPageSelected} onChange={toggleAll} aria-label="Select all on page" />
                   </th>
                   {t.columns.map((c) => (
-                    <th key={c.col} style={{ width: c.w }}>
-                      {c.label}{c.editable === false ? " ·" : ""}
+                    <th key={c.col} style={{ width: c.w }} title={t.proposes?.[c.col] ? "A classification rule: an edit here is queued for review, not written" : undefined}>
+                      {c.label}{c.editable === false ? " ·" : t.proposes?.[c.col] ? " ◦" : ""}
                     </th>
                   ))}
                   <th style={{ width: 84, textAlign: "right" }}>Actions</th>
@@ -238,9 +239,11 @@ export function PreviewView() {
                       ))}
                       <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
                         <button type="button" onClick={() => setEditing(r)} title="Edit" style={ICON}><Pencil size={15} /></button>
-                        <button type="button" onClick={() => doDelete(r.key)} disabled={busyKey === r.key} title="Delete" style={{ ...ICON, color: C.red }}>
-                          {busyKey === r.key ? <Loader2 size={15} className="ds-spin" /> : <Trash2 size={15} />}
-                        </button>
+                        {t.deletable !== false && (
+                          <button type="button" onClick={() => doDelete(r.key)} disabled={busyKey === r.key} title="Delete" style={{ ...ICON, color: C.red }}>
+                            {busyKey === r.key ? <Loader2 size={15} className="ds-spin" /> : <Trash2 size={15} />}
+                          </button>
+                        )}
                       </td>
                     </tr>
                   );
@@ -266,7 +269,9 @@ export function PreviewView() {
 
         <div className="ds-row" style={{ justifyContent: "space-between" }}>
           <span className="ds-note">Server-paged · {PAGE} rows · search runs in the database</span>
-          <span className="ds-note">Deletes are FK-protected — retire a row instead of deleting it where the table allows</span>
+          <span className="ds-note">{t.proposes
+            ? "Columns marked ◦ are classification rules: an edit is queued for review in Admin → Commodities → Proposed changes, not written here. Nothing is deleted here — retire the commodity there."
+            : "Deletes are FK-protected — retire a row instead of deleting it where the table allows"}</span>
         </div>
       </div>
 
@@ -350,7 +355,10 @@ function EditDrawer({ table, row, onClose, onSaved }: {
     const r = await editRecord(table.id, row.key, patch);
     setSaving(false);
     if (!r.success) { toast.error(r.error); return; }
-    toast.success(`Saved ${row.key} · ${Object.keys(patch).length} field${Object.keys(patch).length > 1 ? "s" : ""} updated.`);
+    const written = Object.keys(patch).filter((k) => !table.proposes?.[k]).length;
+    if (written) toast.success(`Saved ${row.key} · ${written} field${written > 1 ? "s" : ""} updated.`);
+    if (r.data.proposed) toast.message(`${row.key}: ${describeProposals(r.data.proposed)}. A classification rule is not changed from here.`, { duration: 12000 });
+    if (r.data.unsaid.length) toast.warning(`Not proposed — ${r.data.unsaid.join("; ")}.`, { duration: 12000 });
     onSaved();
   };
 
@@ -359,14 +367,15 @@ function EditDrawer({ table, row, onClose, onSaved }: {
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: 14 }}>
         {editable.map((c) => (
           <label key={c.col} style={{ display: "flex", flexDirection: "column", gap: 5 }}>
-            <span style={{ fontSize: 12, fontWeight: 600, color: C.ink2 }}>{c.label}</span>
+            <span style={{ fontSize: 12, fontWeight: 600, color: C.ink2 }}>{c.label}{table.proposes?.[c.col] && <span style={{ fontWeight: 400, color: C.ink3 }}> · queued for review</span>}</span>
             <FieldInput col={c} value={draft[c.col]} onChange={(v) => setDraft((d) => ({ ...d, [c.col]: v }))} />
           </label>
         ))}
       </div>
+      {table.proposes && <p style={{ fontSize: 12.5, color: C.ink3, margin: "16px 0 0", lineHeight: 1.5 }}>A classification rule is not changed from here. What you set in a field marked “queued for review” waits in Admin → Commodities → Proposed changes for the owner or a super admin.</p>}
       <div style={{ display: "flex", gap: 10, marginTop: 22 }}>
         <button onClick={save} disabled={saving} style={btn("primary")}>
-          {saving ? <Loader2 size={15} style={{ animation: "spin 1s linear infinite" }} /> : <Check size={15} />} Save changes
+          {saving ? <Loader2 size={15} style={{ animation: "spin 1s linear infinite" }} /> : <Check size={15} />} {table.proposes ? "Save / propose" : "Save changes"}
         </button>
         <button onClick={onClose} style={btn("ghost")}>Cancel</button>
       </div>
@@ -400,7 +409,9 @@ function AddDrawer({ table, onClose, onSaved }: {
     const r = await insertRecord(table.id, row);
     setSaving(false);
     if (!r.success) { toast.error(r.error); return; }
-    toast.success(`Added ${key} to ${table.table} — undo from Recent edits.`);
+    if (r.data.proposed) toast.message(`${key}: ${describeProposals(r.data.proposed)}. A new name joins the catalogue when it is approved.`, { duration: 12000 });
+    else toast.success(`Added ${key} to ${table.table} — undo from Recent edits.`);
+    if (r.data.unsaid.length) toast.warning(`Not carried by the proposal — ${r.data.unsaid.join("; ")}.`, { duration: 12000 });
     onSaved();
   };
 
@@ -423,9 +434,10 @@ function AddDrawer({ table, onClose, onSaved }: {
           </label>
         ))}
       </div>
+      {table.proposes && <p style={{ fontSize: 12.5, color: C.ink3, margin: "16px 0 0", lineHeight: 1.5 }}>A new name of the classification catalogue is proposed, not added: it joins the catalogue when the owner or a super admin approves it in Admin → Commodities → Proposed changes.</p>}
       <div style={{ display: "flex", gap: 10, marginTop: 22 }}>
         <button onClick={save} disabled={saving} style={btn("primary")}>
-          {saving ? <Loader2 size={15} style={{ animation: "spin 1s linear infinite" }} /> : <Check size={15} />} Add record
+          {saving ? <Loader2 size={15} style={{ animation: "spin 1s linear infinite" }} /> : <Check size={15} />} {table.proposes ? "Propose" : "Add record"}
         </button>
         <button onClick={onClose} style={btn("ghost")}>Cancel</button>
       </div>
@@ -448,7 +460,8 @@ function BulkDrawer({ table, keys, onClose, onDone }: {
     const r = await bulkEditRecords(table.id, keys, { [colId]: coerce(col.type, value) });
     setSaving(false);
     if (!r.success) { toast.error(r.error); return; }
-    toast.success(`Set ${col.label} on ${r.data.updated} record${r.data.updated > 1 ? "s" : ""} — undo as one group from Recent edits.`);
+    if (r.data.proposed) toast.message(`${col.label} on ${keys.length} record${keys.length > 1 ? "s" : ""}: ${describeProposals(r.data.proposed)}. A classification rule is not changed from here.`, { duration: 12000 });
+    else toast.success(`Set ${col.label} on ${r.data.updated} record${r.data.updated > 1 ? "s" : ""} — undo as one group from Recent edits.`);
     onDone();
   };
 

@@ -19,7 +19,7 @@ const REGIMES = [
   { value: "GRAIN", label: "GRAIN — International Grain Code", code: "GRAIN" },
   { value: "IMSBC", label: "IMSBC — solid bulk cargo with a schedule", code: "" },
   { value: "CSS", label: "CSS — stowed and secured (packed, steel, units)", code: "CSS-12" },
-  { value: "MULTI-PARCEL", label: "MULTI-PARCEL — several commodities in one order", code: "MULTI-PARCEL" },
+  { value: "MULTI-PARCEL", label: "MULTI-PARCEL — several commodities in one order", code: "MULTI" },
 ] as const;
 const GROUPS = ["A", "B", "C", "A and B"] as const;
 
