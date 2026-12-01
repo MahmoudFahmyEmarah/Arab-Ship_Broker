@@ -16,7 +16,7 @@ import { isSafeBaseUrl } from "@/lib/sync/guards";
 import { LLM_MODEL_SUGGESTIONS, LLM_VENDORS, canonicalVendor, catalogueModel, modelChoiceRefusal, llmModelEndpoint, llmModelsEndpoint, llmProviderFamily, openAiCompatibleModelFound, type LlmProviderFamily } from "@/lib/sync/llm-provider";
 import { logAudit } from "@/lib/admin/data-sync-audit";
 import { activateKey, saveAndMaybeActivate, type ActivationResult, type KeyFlowDeps } from "@/lib/sync/llm-key-flows";
-import { describeSchedule, nextRunAt, specFromRow, type ScheduleSpec } from "@/lib/sync/email/schedule";
+import { CRON_WAKE_HOUR_UTC, CRON_WAKE_TZ, describeSchedule, nextRunAt, specFromRow, type ScheduleSpec } from "@/lib/sync/email/schedule";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -343,7 +343,7 @@ export async function getEmailConfig(): Promise<Result<EmailConfigMeta | null>> 
     const c = await admin();
     const { data, error } = await c
       .from("email_ingest_config")
-      .select("provider, imap_host, imap_port, username, folder, search_query, password_hint, is_enabled, updated_at, schedule_enabled, schedule_label, schedule_kind, schedule_hour_utc, schedule_interval_days, schedule_weekday, schedule_tz, next_run_at")
+      .select("provider, imap_host, imap_port, username, folder, search_query, password_hint, is_enabled, updated_at, schedule_enabled, schedule_label, schedule_kind, schedule_hour_utc, schedule_interval_days, schedule_weekday, schedule_tz, schedule_auto_commit, next_run_at")
       .maybeSingle();
     if (error) return { success: false, error: error.message };
     if (!data) return { success: true, data: null };
@@ -598,31 +598,40 @@ export async function saveEmailConfig(input: SaveEmailInput): Promise<Result> {
 }
 
 // ── inbox schedule — daily / every N days / weekly, at an hour of the owner's
-// choosing. /api/cron/email-sync wakes hourly and runs when next_run_at has
+// choosing. /api/cron/email-sync wakes once a day (21:00 UTC, midnight in Riyadh) and runs when next_run_at has
 // passed (lib/sync/email/schedule.ts is the one computation, shared with the
 // editor's preview).
 export async function setEmailSchedule(spec: ScheduleSpec): Promise<Result<{ nextRunAt: string | null; label: string }>> {
   const kinds = ["daily", "every_n_days", "weekly"];
   if (!kinds.includes(spec?.kind)) return { success: false, error: "Choose a cadence." };
-  const hour = Math.trunc(Number(spec.hourUtc));
-  if (!Number.isInteger(hour) || hour < 0 || hour > 23) return { success: false, error: "Pick an hour between 00:00 and 23:00." };
+  // The scheduler wakes once a day at CRON_WAKE_HOUR_UTC (midnight in Riyadh — owner ruling, 30 Nov 2026): a slot
+  // can only run at that wake, so that is the hour stored, whatever a caller sends.
+  const hour = CRON_WAKE_HOUR_UTC;
   const every = Math.trunc(Number(spec.intervalDays));
   if (spec.kind === "every_n_days" && (every < 2 || every > 30)) return { success: false, error: "Every N days must be between 2 and 30." };
   const wd = Math.trunc(Number(spec.weekday));
   if (spec.kind === "weekly" && (wd < 0 || wd > 6)) return { success: false, error: "Pick a weekday." };
-  const tz = typeof spec.tz === "string" && /^[A-Za-z_\/+\-0-9]{1,64}$/.test(spec.tz) ? spec.tz : null;
+  const tz = CRON_WAKE_TZ;
   try {
     const { c, who } = await adminCtx();
-    const { data: cur } = await c.from("email_ingest_config").select("last_scheduled_run_at").eq("only_one", true).maybeSingle();
-    const clean: ScheduleSpec = { enabled: !!spec.enabled, kind: spec.kind, hourUtc: hour, intervalDays: every || 2, weekday: wd || 0, tz };
-    const anchor = (cur as { last_scheduled_run_at?: string | null } | null)?.last_scheduled_run_at;
-    const next = nextRunAt(clean, new Date(), anchor ? new Date(anchor) : null);
+    const { data: cur } = await c.from("email_ingest_config").select("last_scheduled_run_at, next_run_at, schedule_enabled, schedule_kind, schedule_interval_days, schedule_weekday").eq("only_one", true).maybeSingle();
+    const clean: ScheduleSpec = { enabled: !!spec.enabled, kind: spec.kind, hourUtc: hour, intervalDays: every || 2, weekday: wd || 0, tz, autoCommit: spec.autoCommit !== false };
+    const was = cur as { last_scheduled_run_at?: string | null; next_run_at?: string | null; schedule_enabled?: boolean; schedule_kind?: string; schedule_interval_days?: number; schedule_weekday?: number } | null;
+    const anchor = was?.last_scheduled_run_at;
+    // A run that is already due — the scheduler wakes at 21:00 UTC and may fire up to an hour later, and a failed
+    // run's retry waits for the second wake — is not dropped by saving the same cadence (flipping the publish
+    // switch, say): "the first run strictly after now" would be tomorrow.
+    const sameCadence = !!was?.schedule_enabled && clean.enabled && was.schedule_kind === clean.kind
+      && (clean.kind !== "every_n_days" || was.schedule_interval_days === clean.intervalDays) && (clean.kind !== "weekly" || was.schedule_weekday === clean.weekday);
+    const stillDue = sameCadence && !!was?.next_run_at && new Date(was.next_run_at).getTime() <= Date.now();
+    const next = stillDue ? new Date(was!.next_run_at!) : nextRunAt(clean, new Date(), anchor ? new Date(anchor) : null);
     const label = describeSchedule(clean);
     const { error } = await c
       .from("email_ingest_config")
       .update({
         schedule_enabled: clean.enabled, schedule_kind: clean.kind, schedule_hour_utc: clean.hourUtc,
         schedule_interval_days: clean.intervalDays, schedule_weekday: clean.weekday, schedule_tz: clean.tz,
+        schedule_auto_commit: clean.autoCommit,
         schedule_label: label, next_run_at: next ? next.toISOString() : null, updated_at: new Date().toISOString(),
       })
       .eq("only_one", true);

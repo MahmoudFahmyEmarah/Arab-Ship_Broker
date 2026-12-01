@@ -7,7 +7,7 @@ import { nextRunAt, isDue, describeSchedule, localHourToUtc, utcHourToLocal, spe
 let pass = 0, fail = 0;
 const ok = (c: boolean, label: string, extra = "") => { if (c) { pass++; console.log(`  ok   ${label}${extra ? ` — ${extra}` : ""}`); } else { fail++; console.error(` FAIL  ${label}${extra ? ` — ${extra}` : ""}`); } };
 const iso = (d: Date | null) => d?.toISOString() ?? "null";
-const base: ScheduleSpec = { enabled: true, kind: "daily", hourUtc: 2, intervalDays: 2, weekday: 1, tz: null };
+const base: ScheduleSpec = { enabled: true, kind: "daily", hourUtc: 2, intervalDays: 2, weekday: 1, tz: null, autoCommit: true };
 const at = (s: string) => new Date(s);
 
 console.log("daily");

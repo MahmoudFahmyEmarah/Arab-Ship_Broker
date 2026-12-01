@@ -276,8 +276,13 @@ export interface RunDeps {
 // A manual backfill (an explicit start point) never touches the natural
 // checkpoint at all — not the clock, not the UID (P1-1).
 export async function runEmailSync(
-  { supabase, limit, emit, startedBy = null, since: sinceOverride = null, owner = "admin", budgetMs = 240_000, maxPages = 6, reextract = false, deps = {} }:
+  { supabase, limit, emit, startedBy = null, since: sinceOverride = null, owner = "admin", budgetMs = 240_000, maxPages = 6, reextract = false, onBatch, onMailWaiting, deps = {} }:
   { supabase: SupabaseClient; limit?: number; emit: Emit; startedBy?: string | null; since?: Date | null; owner?: string; budgetMs?: number; maxPages?: number;
+    /** called with each batch the run staged, in order, and AWAITED before the next page is read — a run stages one batch
+     *  per page, and the scheduled route publishes each one so the next page's duplicate control sees it live */
+    onBatch?: (batchId: string) => void | Promise<void>;
+    /** a natural run stopped at its page or time limit with mail still waiting (the scheduled route keeps its slot) */
+    onMailWaiting?: () => void;
     /** read every fetched message with the model again, even one the ledger already holds (a new prompt or model) */
     reextract?: boolean; deps?: Partial<RunDeps> },
 ): Promise<void> {
@@ -354,6 +359,7 @@ export async function runEmailSync(
       emit({ type: "log", msg: sinceOverride
         ? `${why} — this backfill stopped at ${utc(since)}; the card keeps that as the start point, press Sync now to continue`
         : `${why} — the rest is picked up by the next run` });
+      if (!sinceOverride) onMailWaiting?.();
       keepBackfillPoint();
     };
     for (let page = 1; page <= maxPages; page += 1) {
@@ -484,6 +490,8 @@ export async function runEmailSync(
             .map((e) => plan.keyById.get(e.id))
             .filter((k): k is string => !!k);
           await d.markLedgerBatch(supabase, keys, result.batchId, ledgerLog);
+          // after the ledger knows the batch: the caller may publish it now
+          await onBatch?.(result.batchId);
         }
       } else {
         emit({ type: "log", msg: plan.toClassify.length

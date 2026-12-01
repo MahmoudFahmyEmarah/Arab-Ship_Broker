@@ -1,7 +1,8 @@
 /**
  * Inbox cron mechanics — arms a due schedule, calls /api/cron/email-sync on a running
  * server (BASE, default localhost:3000) with the bearer, verifies job_runs + audit +
- * next_run_at advanced, then restores email_ingest_config exactly. Run:
+ * next_run_at advanced, then restores email_ingest_config exactly. The calls carry ?publish=0: on a database
+ * with a real inbox the run must stage only — this script cleans up job and audit rows, not live listings. Run:
  *   node --env-file=.env.local --import tsx scripts/email-cron-check.ts
  */
 // Arms a due schedule, calls the cron on the dev server, verifies job_runs +
@@ -15,12 +16,12 @@ const ok = (c: boolean, l: string, x = "") => console.log(`${c ? "  ok  " : " FA
   try {
     // 1 · not due → skipped
     await sb.from("email_ingest_config").update({ is_enabled: true, schedule_enabled: true, schedule_kind: "daily", schedule_hour_utc: 2, next_run_at: new Date(Date.now() + 3600_000).toISOString() }).eq("only_one", true);
-    let r = await fetch(`${process.env.BASE ?? "http://localhost:3000"}/api/cron/email-sync`, { headers: { authorization: `Bearer ${process.env.CRON_SECRET}` } });
+    let r = await fetch(`${process.env.BASE ?? "http://localhost:3000"}/api/cron/email-sync?publish=0`, { headers: { authorization: `Bearer ${process.env.CRON_SECRET}` } });
     let j = await r.json();
     ok(r.status === 200 && j.skipped === "not due", "future next_run_at → skipped: not due", JSON.stringify(j));
     // 2 · due → runs (no inbox password here, so the run fails fast) and advances
     await sb.from("email_ingest_config").update({ next_run_at: new Date(Date.now() - 60_000).toISOString() }).eq("only_one", true);
-    r = await fetch(`${process.env.BASE ?? "http://localhost:3000"}/api/cron/email-sync`, { headers: { authorization: `Bearer ${process.env.CRON_SECRET}` } });
+    r = await fetch(`${process.env.BASE ?? "http://localhost:3000"}/api/cron/email-sync?publish=0`, { headers: { authorization: `Bearer ${process.env.CRON_SECRET}` } });
     j = await r.json();
     ok(r.status === 200 && j.skipped === undefined, "past next_run_at → the cron ran", `${JSON.stringify(j).slice(0, 160)}`);
     const { data: after } = await sb.from("email_ingest_config").select("next_run_at, last_scheduled_run_at").eq("only_one", true).single();
