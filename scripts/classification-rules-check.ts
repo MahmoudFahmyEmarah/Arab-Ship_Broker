@@ -395,6 +395,33 @@ console.log("C · a row of an open batch is asked again on its evidence");
   ok(/const r = await reclassifyOpenBatches\(again\);/.test(con) && /setAgain\(stagedIncomplete\(o\) \? o\.commodityId : null\)/.test(con) && /Try again/.test(con), "a pass that did not finish is said on the screen, with the button that runs it again");
 }
 
+// ── DQ-D05 follows the vault (20261202100000, owner ruling 1 Dec 2026) ──
+{
+  const d05 = read("supabase/migrations/20261202100000_dq_grain_rule_follows_vault.sql");
+  const d05Down = read("supabase/rollback/20261202100000_dq_grain_rule_follows_vault_down.sql");
+  const oldList = "not exists (select 1 from public.grain_list g where g.is_active and lower(r.canonical_name) ~ ('\\m' || lower(g.market_name) || '\\M'))";
+  ok(read("supabase/migrations/20260908130000_data_quality.sql").includes(oldList) && d05.includes(oldList),
+    "DQ-D05: the grain-list test the migration replaces is the seeded wording, character for character");
+  ok(/NEW_RULE constant text := \$a\$\(r\.regime is not null and r\.regime::text <> 'GRAIN'\)\$a\$;/.test(d05) && !/grain_list g where/.test(d05.slice(d05.indexOf("NEW_RULE"))),
+    "DQ-D05: a commodity's grain flag is judged by its own rule (GRAIN), not by the name list");
+  ok(/if v_hits <> 1 then\s*\n\s*raise warning 'DQ-D05: the commodity check no longer carries/.test(d05), "DQ-D05: a rule someone edited since it was seeded is left alone, with a warning");
+  ok(/sync_label = LABEL\) then\s*\n\s*if v_hits = 0 then\s*\n\s*raise notice 'DQ-D05: already follows/.test(d05), "DQ-D05: running the migration twice changes nothing");
+  ok(/delete from public\.classification_sync_audit where sync_label = LABEL;\s*\n\s*raise notice 'DQ-D05: the record of an earlier application was stale/.test(d05)
+    && d05.indexOf("was stale") < d05.indexOf("if v_hits <> 1 then"),
+    "DQ-D05: a record left by rollbacks run in the wrong order does not make the migration skip a rule that reads the name list again");
+  ok(/insert into public\.classification_sync_audit/.test(d05) && /'name', ru\.name, 'description', ru\.description, 'definition', ru\.definition/.test(d05) && /insert into public\.dq_rule_versions/.test(d05),
+    "DQ-D05: the rule from before is kept for the DOWN, and the change is a new version of the rule");
+  ok(/sync_label = 'dq-rules-20261202'/.test(d05Down) && /name\s+= a\.before->>'name'/.test(d05Down) && /checks\s+= a\.before->'checks'/.test(d05Down) && /changed_by_name = 'Migration 20261202100000'/.test(d05Down)
+    && /description = a\.before->>'description'/.test(d05Down) && /definition\s+= a\.before->>'definition'/.test(d05Down) && /version\s+= \(a\.before->>'version'\)::integer/.test(d05Down)
+    && !/updated_at\s+=/.test(d05Down) && /updated_at is NOT restored/.test(d05Down),
+    "DQ-D05: the DOWN puts the rule's checks, name, description, definition and version back, removes the version it wrote, and does not claim the timestamp its trigger stamps");
+  const h = read("scripts/classification-harness.sh");
+  ok(/20261202100000_dq_grain_rule_follows_vault\.sql/.test(h) && /dq_grain_rule_smoke\.sql/.test(h) && h.indexOf("20261202100000_dq_grain_rule_follows_vault_down.sql") > 0
+    && h.indexOf("20261202100000_dq_grain_rule_follows_vault_down.sql") < h.indexOf("20261130100000_sync_schedule_auto_commit_down.sql")
+    && /DQ GRAIN RULE SMOKE: ALL ASSERTIONS PASSED/.test(read("supabase/tests/classification/dq_grain_rule_smoke.sql")),
+    "DQ-D05: the harness runs the migration, its suite (with its marker) and its DOWN — newest first");
+}
+
 finished = true;
 console.log(`\n${pass} passed, ${fail} failed`);
 if (fail) process.exit(1);

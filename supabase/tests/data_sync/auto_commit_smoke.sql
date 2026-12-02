@@ -30,8 +30,11 @@ declare
   v_snap jsonb; v_p jsonb;
 begin
   if exists (select 1 from public.cargo_listings where ref like 'ZZ-AC-%') then raise exception 'cargo ZZ-AC-* exist — pick another test key'; end if;
-  select min(locode), max(locode) into v_l1, v_l2 from public.ports where is_verified;
-  if v_l1 is null or v_l1 = v_l2 then raise exception 'the test needs two verified ports in the registry'; end if;
+  -- active ports with a plain five-character code: a legacy spaced code ('AE JEA') resolves to a reference port the
+  -- registry does not hold, and a refused row is not what A1 tests (staging rehearsal, 1 Dec 2026)
+  select min(locode), max(locode) into v_l1, v_l2 from public.ports
+   where is_verified and is_active and locode ~ '^[A-Z]{2}[A-Z0-9]{3}$' and locode !~ '^ZZ';
+  if v_l1 is null or v_l1 = v_l2 then raise exception 'the test needs two verified, active ports with a plain code in the registry'; end if;
 
   insert into public.sync_batch (source, label, status) values ('email', 'SMOKE-AUTO', 'gated') returning id into v_batch;
   -- three clean cargo rows: a route the market can place, judged ok as they stand

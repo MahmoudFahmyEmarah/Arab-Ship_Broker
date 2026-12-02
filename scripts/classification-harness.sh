@@ -3,7 +3,7 @@
 #
 #   scripts/classification-harness.sh [--db <database>] [--up-only]
 #
-# Runs the five migrations of feat/sync-dedup-resolver through scripts/migration-harness.sh against an ISOLATED
+# Runs the nine migrations of feat/sync-dedup-resolver through scripts/migration-harness.sh against an ISOLATED
 # local database (default asb_classify): forward chain, the resolver smoke suite, the DOWN chain newest first,
 # and the fingerprint comparison. Never the shared `postgres`, staging or production.
 #
@@ -31,10 +31,11 @@ M=supabase/migrations; R=supabase/rollback
 CHAIN=("$M/20261124100000_sync_dedup_ledger_identity.sql" "$M/20261124110000_classification_enums.sql"
        "$M/20261124120000_classification_reference.sql" "$M/20261124130000_classification_resolver.sql"
        "$M/20261124140000_sync_broker_entities.sql" "$M/20261125100000_review_senders_commodities.sql"
-       "$M/20261126100000_classification_rules_editor.sql" "$M/20261130100000_sync_schedule_auto_commit.sql")
+       "$M/20261126100000_classification_rules_editor.sql" "$M/20261130100000_sync_schedule_auto_commit.sql"
+       "$M/20261202100000_dq_grain_rule_follows_vault.sql")
 SMOKES=(supabase/tests/classification/resolver_contract_smoke.sql supabase/tests/data_sync/dedup_broker_smoke.sql
         supabase/tests/data_sync/review_senders_commodities_smoke.sql supabase/tests/classification/rules_editor_smoke.sql
-        supabase/tests/data_sync/auto_commit_smoke.sql)
+        supabase/tests/data_sync/auto_commit_smoke.sql supabase/tests/classification/dq_grain_rule_smoke.sql)
 
 if [ "$UP_ONLY" = 1 ]; then
   for f in "${CHAIN[@]}"; do
@@ -56,6 +57,7 @@ wrap() { # $1 down file  $2 guard statement
   printf '%s' "$out"
 }
 DOWNS=(
+  "$(wrap "$R/20261202100000_dq_grain_rule_follows_vault_down.sql" "-- no guard (no data is lost)")"
   "$(wrap "$R/20261130100000_sync_schedule_auto_commit_down.sql" "set local asb.sync_auto_commit_down = 'confirmed:classification-harness';")"
   "$(wrap "$R/20261126100000_classification_rules_editor_down.sql" "set local asb.classification_rules_down = 'history-exported:classification-harness';")"
   "$(wrap "$R/20261125100000_review_senders_commodities_down.sql" "set local asb.review_functions_down = 'confirmed:classification-harness';")"
