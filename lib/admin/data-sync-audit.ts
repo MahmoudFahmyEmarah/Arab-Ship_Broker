@@ -9,7 +9,7 @@
 //
 // Actions are dotted, stable identifiers the UI groups and filters on:
 //   batch.commit · batch.commit_selection · batch.undo · batch.discard
-//   row.edit · row.merge · row.restore
+//   row.edit · row.merge · row.keep_both · row.restore
 //   record.edit · record.insert · record.delete · record.bulk_edit · record.bulk_delete · record.undo
 //   queue.commodity.resolve · queue.commodity.ignore · queue.vessel.sync · queue.vessel.patch · queue.vessel.ignore
 //   queue.port.resolve · queue.port.ignore · queue.port.sweep · positions.post

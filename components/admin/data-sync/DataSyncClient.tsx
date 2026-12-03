@@ -40,6 +40,7 @@ import { UploadCard } from "./UploadCard";
 import { Badge, Btn, Card, SectionLabel, toneForStatus, relTime, C } from "./ui";
 import { batchActions, batchStatusLabel, describeUndoConflicts, hasCommittedRows, isGateStale, isOpenBatch, isTerminalBatch, describeCommit, sheetsFullyCommitted } from "@/lib/sync/batch-status";
 import { explainJobFailure } from "@/lib/sync/job-failure";
+import { describeProposals, type ProposalCounts } from "@/lib/sync/rule-proposals";
 
 type SheetInfo = { id: string; label: string; table: string };
 type SheetCount = { new: number; updated: number; unchanged: number; invalid: number; errors: number };
@@ -198,16 +199,29 @@ export function DataSyncClient({
     [sheets],
   );
 
+  // the "Stage anyway" action of the already-synced notice calls the upload again; a ref avoids the callback
+  // naming itself
+  const handleFileRef = useRef<((file: File, force?: boolean) => Promise<void>) | null>(null);
   const handleFile = useCallback(
-    async (file: File) => {
+    async (file: File, force = false) => {
       if (!/\.xlsx$/i.test(file.name)) { toast.error("Upload the unified CargoMap .xlsx workbook."); return; }
       if (file.size > 10 * 1024 * 1024) { toast.error("Workbook is larger than 10 MB."); return; }
       setUploadState("parsing"); setUploadError(null);
       try {
         const fd = new FormData();
         fd.append("file", file);
+        if (force) fd.append("force", "1");
         const res = await fetch("/api/upload/cargomap", { method: "POST", body: fd });
         const json = await res.json().catch(() => ({}));
+        if (res.status === 409 && json?.alreadySynced) {
+          // the same file is already staged or synced: nothing was done; staging it again is the admin's call
+          setUploadState("idle");
+          toast.message(json.error ?? "This exact file was already synced.", {
+            duration: 15000,
+            action: { label: "Stage anyway", onClick: () => { void handleFileRef.current?.(file, true); } },
+          });
+          return;
+        }
         if (!res.ok) {
           const msg = json?.error ?? `Upload failed (${res.status}).`;
           setUploadState("error"); setUploadError(msg); toast.error(msg);
@@ -221,6 +235,11 @@ export function DataSyncClient({
           return;
         }
         toast.success(`Staged ${json.totals.new + json.totals.updated} changes for review.`);
+        // a sheet the platform reads but does not write (the classification rules) is said out loud, not dropped
+        for (const s of (json.notApplied ?? []) as { label: string; rows: number; reason: string; proposals?: ProposalCounts; proposalError?: string }[]) {
+          if (s.proposalError) toast.warning(`${s.label}: ${s.rows} row(s) read, not applied — and its differences from the platform could not be queued for review: ${s.proposalError}`, { duration: 15000 });
+          else toast.message(`${s.label}: ${s.rows} row(s) read, not applied — ${s.proposals ? `${describeProposals(s.proposals)}.` : `${s.reason}.`}`, { duration: 12000 });
+        }
         const meta = await getBatch(json.batchId);
         if (meta.success && meta.data) { await openBatch(meta.data); router.refresh(); }
       } catch (e) {
@@ -230,6 +249,7 @@ export function DataSyncClient({
     },
     [openBatch, router],
   );
+  useEffect(() => { handleFileRef.current = handleFile; }, [handleFile]);
 
   // ── commit / undo / discard ───────────────────────────────────────────────
   const doCommitSheet = async (sheetId: string) => {

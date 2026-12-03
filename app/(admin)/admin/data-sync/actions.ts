@@ -9,7 +9,7 @@ import { OPEN_BATCH_STATUSES, batchActions, friendlyBatchError, gateChannelFor, 
 import { revalidatePath } from "next/cache";
 import { unstable_rethrow } from "next/navigation";
 import { validateRow } from "@/lib/dq/gate";
-import { findCargoDuplicates, findVesselDuplicates, mergePatch, type DupPair, type QueuedVesselLite, type StagedLite } from "@/lib/sync/dupes";
+import { findCargoDuplicates, findHeldDuplicates, findVesselDuplicates, mergePatch, type DupPair, type LiveCargoLite, type QueuedVesselLite, type StagedLite } from "@/lib/sync/dupes";
 import { sanitizeSearch, pickAllowedKeys } from "@/lib/sync/guards";
 import { logAudit, AUDIT_FAMILIES, type AuditRow } from "@/lib/admin/data-sync-audit";
 import type { ProcessSummary } from "@/lib/sync/whatsapp/process";
@@ -18,6 +18,7 @@ import { requireAdmin } from "@/lib/admin/require-admin";
 import { SHEET_SPECS, specById, ZONES } from "@/lib/sync/sheets";
 import { classify } from "@/lib/sync/diff";
 import { previewTable, coerce } from "@/lib/sync/preview";
+import { queueRuleProposals, splitRulePatch, type ProposalCounts } from "@/lib/sync/rule-proposals";
 import { str, num, intStrip, locode, upper, parseLaycan } from "@/lib/sync/normalize";
 import { FUEL_TYPES } from "@/lib/schemas/vessel";
 import { isValidImo } from "@/lib/sync/imo";
@@ -631,10 +632,55 @@ function friendlyDbError(err: { code?: string; message: string }, verb: string):
       return `A required field is missing: ${err.message}`;
     case "22P02":
       return `A value has the wrong format for its column: ${err.message}`;
+    case "42501":
+      // the classification guard (20261126100000): a rule is not written from here
+      return /CLASSIFICATION_GUARD/.test(err.message)
+        ? `Cannot ${verb} — this would write a classification rule, and a rule is changed in Admin → Commodities (as a versioned change by the owner or a super admin).`
+        : err.message;
     default:
       return err.message;
   }
 }
+
+// ── the classification catalogue: said here, decided in Admin → Commodities ──
+// Owner ruling, 25 Nov 2026: the Database view stays, but a rule change made in it is queued and reviewed
+// first. A rule column of commodities / market_names (PreviewTable.proposes) is therefore never written from
+// this file: it becomes a proposed change. Everything else in the patch is written as before.
+type RuleSplit = { rule: Record<string, unknown>; rest: Record<string, unknown>; /** rule columns of the patch that state nothing a proposal can carry, in words */ unsaid: string[] };
+
+function ruleSplit(t: NonNullable<ReturnType<typeof previewTable>>, patch: Record<string, unknown>): RuleSplit {
+  const s = splitRulePatch(t.proposes, patch);
+  const unsaid: string[] = [];
+  // a proposal carries what a source STATES; an emptied cell states nothing — it is said, never dropped in silence
+  for (const k of Object.keys(s.rule)) {
+    const v = s.rule[k];
+    if (k === "display_aliases") { if (v === null) s.rule[k] = []; continue; }          // "no aliases" is a statement
+    if (k === "hazard_group" && (v === "-" || v === null)) { unsaid.push("“-” is no IMSBC group — a group exists only under IMSBC, and the platform sets “-” itself"); delete s.rule[k]; continue; }
+    if (k === "ref_note" && (v === null || v === "")) { unsaid.push("a reference note is cleared in Admin → Commodities, not proposed from here"); delete s.rule[k]; continue; }
+    if (v === null || v === "") { unsaid.push(`${k.replace(/_/g, " ")} cannot be emptied`); delete s.rule[k]; }
+  }
+  return { ...s, unsaid };
+}
+
+/** An impossible rule is said now, at the grid, and not weeks later in the queue. Reads only. Null = fine. */
+async function ruleStatementError(c: SupabaseClient, t: NonNullable<ReturnType<typeof previewTable>>, name: string, rule: Record<string, unknown>): Promise<string | null> {
+  if (t.table === "commodities") {
+    // the grid row itself: a commodity merged into another is not what a proposal about its name would change
+    const { data: own, error: oErr } = await c.from("commodities").select("merged_into").eq("canonical_name", name).limit(1).maybeSingle();
+    if (oErr) return oErr.message;
+    if ((own as { merged_into?: string | null } | null)?.merged_into)
+      return `${name} was merged into another commodity: its name resolves there. Propose the change on that commodity, or undo the merge in Admin → Commodities. Nothing was queued.`;
+  }
+  const { data: cid, error: nErr } = await c.rpc("fn_commodity_by_name", { p_name: name });
+  if (nErr) return nErr.message;
+  if (!cid) return null;            // a name the catalogue does not know: the reviewer completes it when approving
+  const { data, error } = await c.rpc("fn_commodity_rule_preview", { p_id: cid, p_patch: rule });
+  if (error) return error.message;
+  const errors = ((data as { errors?: string[] } | null)?.errors ?? []);
+  return errors.length ? `That is not a rule the catalogue can hold: ${errors.join(" · ")}. Nothing was queued.` : null;
+}
+
+const NOT_DELETED_HERE = "A name of the classification catalogue is not deleted here: retire the commodity, or remove the alias, in Admin → Commodities — listings and the history refer to it.";
 
 // Only columns the Preview registry exposes as editable may reach the DB —
 // the RPC's own column filter is the backstop, this is the front gate.
@@ -648,22 +694,43 @@ export async function editRecord(
   tableId: string,
   key: string,
   patch: Record<string, unknown>,
-): Promise<Result<{ auditId: string }>> {
+): Promise<Result<{ auditId: string | null; /** rule columns: what the proposal queue did with them */ proposed: ProposalCounts | null; /** rule columns that stated nothing to propose, in words */ unsaid: string[] }>> {
   const t = previewTable(tableId);
   if (!t) return { success: false, error: `Unknown table "${tableId}".` };
   if (!key) return { success: false, error: "Missing record key." };
   if (!isPlainObject(patch)) return { success: false, error: "Nothing to save." };
-  const clean = pickEditable(t, patch);
-  if (Object.keys(clean).length === 0) return { success: false, error: "Nothing to save." };
+  const { rule, rest: clean, unsaid } = ruleSplit(t, pickEditable(t, patch));
+  if (Object.keys(clean).length === 0 && Object.keys(rule).length === 0)
+    return { success: false, error: unsaid.length ? `Nothing to propose: ${unsaid.join("; ")}.` : "Nothing to save." };
   try {
     const { c, actor, who } = await adminWrite();
-    const { data, error } = await c.rpc("edit_live_record", {
-      p_table: t.table, p_key: key, p_patch: clean, p_actor: actor,
-    });
-    if (error) return { success: false, error: friendlyDbError(error, "save") };
-    await logAudit(c, { actor: who, action: "record.edit", targetKind: "record", targetId: `${t.table}:${key}`, summary: `Edited ${t.label.slice(0, -1)} ${key} — ${Object.keys(clean).join(", ")}`, detail: { table: t.table, key, patch: clean, auditId: (data as { audit_id: string }).audit_id } });
+    if (Object.keys(rule).length) {
+      const bad = await ruleStatementError(c, t, key, rule);
+      if (bad) return { success: false, error: bad };
+    }
+    let auditId: string | null = null;
+    if (Object.keys(clean).length) {
+      const { data, error } = await c.rpc("edit_live_record", {
+        p_table: t.table, p_key: key, p_patch: clean, p_actor: actor,
+      });
+      if (error) return { success: false, error: friendlyDbError(error, "save") };
+      auditId = (data as { audit_id: string }).audit_id;
+      await logAudit(c, { actor: who, action: "record.edit", targetKind: "record", targetId: `${t.table}:${key}`, summary: `Edited ${t.label.slice(0, -1)} ${key} — ${Object.keys(clean).join(", ")}`, detail: { table: t.table, key, patch: clean, auditId } });
+    }
+    let proposed: ProposalCounts | null = null;
+    if (Object.keys(rule).length) {
+      // a rule is not written here: it is queued for the owner. If the queue cannot be reached AFTER the other
+      // fields were written, that is said as it is — not as a failed edit
+      try { proposed = await queueRuleProposals(c, [{ name: key, statement: rule }], "database-view", { actor }); }
+      catch (e) {
+        revalidatePath("/admin/data-sync");
+        return { success: false, error: `${auditId ? `The other fields of ${key} were saved, but the` : "The"} rule change could not be queued for review: ${e instanceof Error ? e.message : "the queue could not be reached"}. Propose it again.` };
+      }
+      await logAudit(c, { actor: who, action: "record.propose", targetKind: "record", targetId: `${t.table}:${key}`, summary: `Proposed a rule change for ${key} from the Database view — ${Object.keys(rule).join(", ")}`, detail: { table: t.table, key, statement: rule, proposed } });
+    }
     revalidatePath("/admin/data-sync");
-    return { success: true, data: { auditId: (data as { audit_id: string }).audit_id } };
+    revalidatePath("/admin/commodities");
+    return { success: true, data: { auditId, proposed, unsaid } };
   } catch (e) {
     return fail(e, "Edit failed.");
   }
@@ -673,7 +740,7 @@ export async function editRecord(
 export async function insertRecord(
   tableId: string,
   row: Record<string, unknown>,
-): Promise<Result<{ auditId: string; key: string }>> {
+): Promise<Result<{ auditId: string | null; key: string; proposed: ProposalCounts | null; /** fields of the form that were not carried: a proposal holds the rule only */ unsaid: string[] }>> {
   const t = previewTable(tableId);
   if (!t) return { success: false, error: `Unknown table "${tableId}".` };
   if (t.insertable === false)
@@ -691,13 +758,26 @@ export async function insertRecord(
   const clean = Object.fromEntries(Object.entries(row).filter(([k, v]) => allowed.has(k) && v !== undefined));
   try {
     const { c, actor, who } = await adminWrite();
+    if (t.proposes) {
+      // a new name of the classification catalogue is a rule: proposed, never inserted from here
+      const { rule, rest, unsaid } = ruleSplit(t, clean);
+      if (Object.keys(rule).length === 0) return { success: false, error: "Say at least the regime of the new name." };
+      const bad = await ruleStatementError(c, t, key, rule);
+      if (bad) return { success: false, error: bad };
+      // a proposal holds the rule only: a value given for a column that is not a rule cannot ride with it
+      for (const k of Object.keys(rest)) if (k !== t.keyCol && rest[k] !== null && rest[k] !== "") unsaid.push(`${t.columns.find((x) => x.col === k)?.label ?? k} is set on the commodity once it exists`);
+      const proposed = await queueRuleProposals(c, [{ name: key, statement: rule }], "database-view", { actor });
+      await logAudit(c, { actor: who, action: "record.propose", targetKind: "record", targetId: `${t.table}:${key}`, summary: `Proposed ${key} for the classification catalogue from the Database view`, detail: { table: t.table, key, statement: rule, proposed } });
+      revalidatePath("/admin/commodities");
+      return { success: true, data: { auditId: null, key, proposed, unsaid } };
+    }
     const { data, error } = await c.rpc("insert_live_record", {
       p_table: t.table, p_row: clean, p_actor: actor,
     });
     if (error) return { success: false, error: friendlyDbError(error, "add") };
     await logAudit(c, { actor: who, action: "record.insert", targetKind: "record", targetId: `${t.table}:${key}`, summary: `Added ${t.label.slice(0, -1)} ${key}`, detail: { table: t.table, key, row: clean } });
     revalidatePath("/admin/data-sync");
-    return { success: true, data: { auditId: (data as { audit_id: string }).audit_id, key } };
+    return { success: true, data: { auditId: (data as { audit_id: string }).audit_id, key, proposed: null, unsaid: [] } };
   } catch (e) {
     return fail(e, "Add failed.");
   }
@@ -708,16 +788,26 @@ export async function bulkEditRecords(
   tableId: string,
   keys: string[],
   patch: Record<string, unknown>,
-): Promise<Result<{ updated: number; groupId: string }>> {
+): Promise<Result<{ updated: number; groupId: string | null; proposed: ProposalCounts | null }>> {
   const t = previewTable(tableId);
   if (!t) return { success: false, error: `Unknown table "${tableId}".` };
   if (!Array.isArray(keys) || keys.length === 0) return { success: false, error: "Select at least one row." };
   if (keys.length > MAX_BULK) return { success: false, error: `Bulk edits are capped at ${MAX_BULK} rows.` };
   if (!isPlainObject(patch)) return { success: false, error: "Choose a field and value to apply." };
-  const clean = pickEditable(t, patch);
-  if (Object.keys(clean).length === 0) return { success: false, error: "Choose a field and value to apply." };
+  const { rule, rest: clean, unsaid } = ruleSplit(t, pickEditable(t, patch));
+  if (Object.keys(clean).length === 0 && Object.keys(rule).length === 0)
+    return { success: false, error: unsaid.length ? `Nothing to propose: ${unsaid.join("; ")}.` : "Choose a field and value to apply." };
   try {
     const { c, actor, who } = await adminWrite();
+    let proposed: ProposalCounts | null = null;
+    if (Object.keys(rule).length) {
+      // one statement per selected name; each is validated when it is decided, not here (hundreds of names)
+      proposed = await queueRuleProposals(c, keys.map((k) => ({ name: k, statement: rule })), "database-view", { actor });
+      await logAudit(c, { actor: who, action: "record.propose", targetKind: "record", targetId: t.table, summary: `Proposed a rule change for ${keys.length} ${t.label} from the Database view — ${Object.keys(rule).join(", ")}`, detail: { table: t.table, keys: keys.slice(0, 100), statement: rule, proposed } });
+      revalidatePath("/admin/commodities");
+      // the patch held nothing else (the grid sends one field): done. Anything that is not a rule is written below
+      if (Object.keys(clean).length === 0) return { success: true, data: { updated: 0, groupId: null, proposed } };
+    }
     const { data, error } = await c.rpc("bulk_update_live_records", {
       p_table: t.table, p_keys: keys, p_patch: clean, p_actor: actor,
     });
@@ -725,7 +815,7 @@ export async function bulkEditRecords(
     await logAudit(c, { actor: who, action: "record.bulk_edit", targetKind: "record", targetId: t.table, summary: `Bulk-edited ${keys.length} ${t.label} — ${Object.keys(clean).join(", ")}`, detail: { table: t.table, keys: keys.slice(0, 100), patch: clean, groupId: (data as { group_id: string }).group_id } });
     revalidatePath("/admin/data-sync");
     const d = data as { updated: number; group_id: string };
-    return { success: true, data: { updated: d.updated, groupId: d.group_id } };
+    return { success: true, data: { updated: d.updated, groupId: d.group_id, proposed } };
   } catch (e) {
     return fail(e, "Bulk edit failed.");
   }
@@ -740,6 +830,7 @@ export async function bulkDeleteRecords(
   if (!t) return { success: false, error: `Unknown table "${tableId}".` };
   if (!Array.isArray(keys) || keys.length === 0) return { success: false, error: "Select at least one row." };
   if (keys.length > MAX_BULK) return { success: false, error: `Bulk deletes are capped at ${MAX_BULK} rows.` };
+  if (t.deletable === false) return { success: false, error: NOT_DELETED_HERE };
   try {
     const { c, actor, who } = await adminWrite();
     const { data, error } = await c.rpc("bulk_delete_live_records", {
@@ -760,6 +851,7 @@ export async function deleteRecord(tableId: string, key: string): Promise<Result
   const t = previewTable(tableId);
   if (!t) return { success: false, error: `Unknown table "${tableId}".` };
   if (!key) return { success: false, error: "Missing record key." };
+  if (t.deletable === false) return { success: false, error: NOT_DELETED_HERE };
   try {
     const { c, actor, who } = await adminWrite();
     const { error } = await c.rpc("delete_live_record", { p_table: t.table, p_key: key, p_actor: actor });
@@ -1066,6 +1158,10 @@ export interface CommodityQueueRow {
   source: string;
   status: "pending" | "mapped" | "ignored";
   mapped_commodity_id: string | null;
+  /** how it was mapped (alias | new); null for entries resolved before 25 Nov 2026, which cannot be undone here */
+  resolution: "alias" | "new" | null;
+  /** the commodity it now resolves to */
+  mapped_name: string | null;
   created_at: string;
 }
 
@@ -1076,12 +1172,16 @@ export async function listCommodityQueue(
     const c = await adminClient();
     const { data, error } = await c
       .from("commodity_review_queue")
-      .select("id, raw_name, sample_ref, source, status, mapped_commodity_id, created_at")
+      .select("id, raw_name, sample_ref, source, status, mapped_commodity_id, resolution, created_at, commodities ( canonical_name )")
       .eq("status", status)
       .order("created_at", { ascending: false })
       .limit(500);
     if (error) return { success: false, error: error.message };
-    return { success: true, data: (data ?? []) as CommodityQueueRow[] };
+    const rows = ((data ?? []) as unknown as (Omit<CommodityQueueRow, "mapped_name"> & { commodities: { canonical_name?: string } | { canonical_name?: string }[] | null })[]).map((r) => {
+      const m = Array.isArray(r.commodities) ? r.commodities[0] : r.commodities;
+      return { id: r.id, raw_name: r.raw_name, sample_ref: r.sample_ref, source: r.source, status: r.status, mapped_commodity_id: r.mapped_commodity_id, resolution: r.resolution ?? null, mapped_name: m?.canonical_name ?? null, created_at: r.created_at };
+    });
+    return { success: true, data: rows };
   } catch (e) {
     return fail(e, "Could not read the review queue.");
   }
@@ -1101,52 +1201,9 @@ export async function countCommodityQueuePending(): Promise<number> {
   }
 }
 
-export interface ResolveCommodityInput {
-  canonical: string;
-  cargoType: string;
-  imsbc: string;
-  category?: string | null;
-  isGrain?: boolean;
-  isDg?: boolean;
-  notes?: string | null;
-}
-
-export async function resolveCommodityReview(
-  id: string,
-  input: ResolveCommodityInput,
-): Promise<Result<{ commodityId: string }>> {
-  if (!UUID_RE.test(id)) return { success: false, error: "Invalid queue id." };
-  if (!input.canonical?.trim()) return { success: false, error: "Canonical name is required." };
-  if (!input.cargoType || !input.imsbc) return { success: false, error: "Cargo type and IMSBC category are required." };
-  try {
-    const { c, actor, who } = await adminWrite();
-    // review gate: commodity (workstream E) — the mapping is a publication, strict and fail-closed
-    {
-      const gate = await validateRow(c, "commodities", { canonical_name: input.canonical.trim(), category_label: input.category ?? null, is_grain: input.isGrain ?? false, is_dg: input.isDg ?? false }, "review", { id: actor, name: "Manual Review commodity" }, true, { strict: true });
-      if (gate.blocked) {
-        const why = gate.issues.filter((i) => i.mode === "block").map((i) => `${i.rule_code} — ${i.message}`).join("; ");
-        return { success: false, error: `Refused by the data-quality gate: ${why}` };
-      }
-    }
-    const { data, error } = await c.rpc("resolve_commodity_review", {
-      p_id: id,
-      p_canonical: input.canonical.trim(),
-      p_cargo_type: input.cargoType,
-      p_imsbc: input.imsbc,
-      p_category: input.category ?? null,
-      p_is_grain: input.isGrain ?? false,
-      p_is_dg: input.isDg ?? false,
-      p_notes: input.notes ?? null,
-      p_actor: actor,
-    });
-    if (error) return { success: false, error: error.message };
-    await logAudit(c, { actor: who, action: "queue.commodity.resolve", targetKind: "queue", targetId: id, summary: `Mapped commodity → ${input.canonical.trim()} (${input.cargoType} · ${input.imsbc})`, detail: { ...input, commodityId: (data as { commodity_id: string }).commodity_id } });
-    revalidatePath("/admin/data-sync");
-    return { success: true, data: { commodityId: (data as { commodity_id: string }).commodity_id } };
-  } catch (e) {
-    return fail(e, "Could not resolve the commodity.");
-  }
-}
+// Mapping a queued name — as an alias of a commodity already held, or as a new commodity — lives in
+// review-actions.ts (mapCommodity / undoCommodityMapping, 25 Nov 2026). The form it replaced asked for a cargo
+// type and an IMSBC category, saved no alias and relinked nothing, so the same name failed again next sync.
 
 export async function ignoreCommodityReview(id: string): Promise<Result> {
   if (!UUID_RE.test(id)) return { success: false, error: "Invalid queue id." };
@@ -1165,21 +1222,22 @@ export async function ignoreCommodityReview(id: string): Promise<Result> {
   }
 }
 
-/** All four queue badges in one gated round trip. */
-export async function countQueues(): Promise<Result<{ commodities: number; vessels: number; ports: number; invalid: number }>> {
+/** All five queue badges in one gated round trip. */
+export async function countQueues(): Promise<Result<{ commodities: number; vessels: number; ports: number; invalid: number; senders: number }>> {
   try {
     const c = await adminClient();
     const batch = await latestReviewBatch(c);
     const head = { count: "exact" as const, head: true };
-    const [cc, vc, pc, ic] = await Promise.all([
+    const [cc, vc, pc, ic, sc] = await Promise.all([
       c.from("commodity_review_queue").select("id", head).eq("status", "pending"),
       c.from("vessel_review_queue").select("id", head).eq("status", "pending"),
       c.from("port_review_queue").select("id", head).eq("status", "pending"),
       batch
         ? c.from("sync_staged_row").select("id", head).eq("batch_id", batch.id).eq("classification", "invalid").eq("committed", false)
         : Promise.resolve({ count: 0 }),
+      c.from("broker_sender_queue").select("sender_key", head).eq("status", "pending"),
     ]);
-    return { success: true, data: { commodities: cc.count ?? 0, vessels: vc.count ?? 0, ports: pc.count ?? 0, invalid: ic.count ?? 0 } };
+    return { success: true, data: { commodities: cc.count ?? 0, vessels: vc.count ?? 0, ports: pc.count ?? 0, invalid: ic.count ?? 0, senders: sc.count ?? 0 } };
   } catch (e) {
     return fail(e, "Could not count the queues.");
   }
@@ -1832,16 +1890,31 @@ export async function findDuplicatePairs(batchId: string): Promise<Result<DupPai
     const ids = Array.from(new Set([batchId, ...((drafts ?? []) as { id: string }[]).map((b) => b.id)]));
     const [{ data: rows, error }, { data: queue }] = await Promise.all([
       c.from("sync_staged_row")
-        .select("id, sheet, business_key, classification, committed, payload, batch_id")
+        .select("id, sheet, business_key, classification, committed, payload, batch_id, raw")
         .in("batch_id", ids).in("sheet", ["cargo", "vessels"]).neq("classification", "unchanged")
         .limit(4000),
       c.from("vessel_review_queue").select("id, vessel_name, built, dwt_grain").eq("status", "pending").limit(500),
     ]);
     if (error) return { success: false, error: error.message };
     const staged = (rows ?? []) as StagedLite[];
+    // Rows of THIS batch held at staging as a possible duplicate (lib/sync/dedup.ts) come first: they cannot be
+    // committed until decided. Their twin is a live listing or an earlier row of the batch.
+    const inBatch = staged.filter((r) => r.batch_id === batchId);
+    const liveRefs = Array.from(new Set(inBatch
+      .filter((r) => r.raw?.["_DUP_WHERE"] === "live" && typeof r.raw?.["_DUP_OF"] === "string")
+      .map((r) => String(r.raw!["_DUP_OF"]))));
+    const live = new Map<string, LiveCargoLite>();
+    if (liveRefs.length) {
+      const { data: twins, error: tErr } = await c.from("cargo_listings")
+        .select("ref, commodity_name, qty_min_mt, qty_max_mt, load_port_name, disch_port_name, laycan_from, laycan_to, freight_idea_usd_mt")
+        .in("ref", liveRefs);
+      if (tErr) return { success: false, error: tErr.message };
+      for (const t of (twins ?? []) as LiveCargoLite[]) live.set(t.ref, t);
+    }
     const pairs = [
+      ...findHeldDuplicates(inBatch, live),
       ...findCargoDuplicates(staged),
-      ...findVesselDuplicates(staged.filter((r) => r.batch_id === batchId), (queue ?? []) as QueuedVesselLite[]),
+      ...findVesselDuplicates(inBatch, (queue ?? []) as QueuedVesselLite[]),
     ];
     return { success: true, data: pairs.slice(0, 40) };
   } catch (e) {
@@ -1893,6 +1966,73 @@ export async function mergeStagedRows(keepId: string, dropId: string, dropOrigin
     return { success: true, data: { filled } };
   } catch (e) {
     return fail(e, "Merge failed.");
+  }
+}
+
+/**
+ * Decide a row HELD at staging as a possible duplicate (owner ruling, 24 Nov 2026: such a row is never committed
+ * and never merged without a person).
+ *   keep  — it is a separate order: the hold is lifted, the row is validated and gated again and becomes a
+ *           normal new listing. The decision stays on the row.
+ *   merge — it is the same cargo: the row is parked ('unchanged' is never committed) with a note naming the
+ *           listing it duplicates. Reversible with Restore from the row drawer; nothing live is changed.
+ */
+export async function decideHeldDuplicate(rowId: string, decision: "keep" | "merge"): Promise<Result<{ classification: string; twin: string }>> {
+  if (!UUID_RE.test(rowId)) return { success: false, error: "Invalid row id." };
+  if (decision !== "keep" && decision !== "merge") return { success: false, error: "Choose Merge or Keep both." };
+  try {
+    const { c, who } = await adminWrite();
+    const { data: row, error } = await c.from("sync_staged_row")
+      .select("sheet, business_key, payload, raw, flags, committed, batch_id, sync_batch ( source )")
+      .eq("id", rowId).maybeSingle();
+    if (error) return { success: false, error: error.message };
+    if (!row) return { success: false, error: "Row not found." };
+    if (row.committed) return { success: false, error: "This row is already committed." };
+    const raw = { ...((row.raw ?? {}) as RawRow) };
+    const twin = typeof raw["_DUP_OF"] === "string" ? String(raw["_DUP_OF"]) : "";
+    if (!twin) return { success: false, error: "This row is not held as a possible duplicate." };
+    const spec = specById(row.sheet as string);
+    if (!spec) return { success: false, error: `Unknown sheet "${row.sheet}".` };
+    const batchId = (row as { batch_id: string }).batch_id;
+
+    let classification: string;
+    if (decision === "merge") {
+      const flags = [...((row.flags as Flag[]) ?? []).filter((f) => !f.msg.startsWith("merged into")),
+        { level: "info" as const, msg: `merged into ${twin}` }];
+      const { error: uErr } = await c.from("sync_staged_row").update({ classification: "unchanged", flags }).eq("id", rowId);
+      if (uErr) return { success: false, error: uErr.message };
+      classification = "unchanged";
+    } else {
+      raw["_DUP_DECISION"] = "keep";
+      const payload = (row.payload ?? {}) as RawRow;
+      // the same validation as staging (key → classify against live → required → validate), now with the decision
+      const flags: Flag[] = [];
+      const key = payload[spec.keyColumn];
+      const { data: existing } = await c.from(spec.targetTable).select("*").eq(spec.keyColumn, String(key ?? "")).maybeSingle();
+      const res = classify(payload, (existing ?? undefined) as Record<string, Cell> | undefined);
+      classification = res.classification;
+      if (classification === "new") {
+        for (const col of spec.columns) {
+          if (col.required && (payload[col.column] == null || payload[col.column] === ""))
+            flags.push({ level: "error", field: col.column, msg: `${col.column} is required for a new row` });
+        }
+      }
+      flags.push(...(spec.validate?.(payload, raw) ?? []));
+      if (flags.some((f) => f.level === "error")) classification = "invalid";
+      const { error: uErr } = await c.from("sync_staged_row").update({ raw, flags, diff: res.diff, classification }).eq("id", rowId);
+      if (uErr) return { success: false, error: uErr.message };
+      const batchSource = (row as { sync_batch?: { source?: string } | { source?: string }[] | null }).sync_batch;
+      const srcKind = Array.isArray(batchSource) ? batchSource[0]?.source : batchSource?.source;
+      const { error: gErr } = await c.rpc("fn_dq_gate_batch", { p_batch_id: batchId, p_channel: srcKind === "upload" ? "sync" : "pipeline", p_actor: "duplicate decision", p_row_id: rowId });
+      if (gErr) console.error("[data-sync] gate re-check:", gErr.message);
+      const { data: after } = await c.from("sync_staged_row").select("classification").eq("id", rowId).maybeSingle();
+      classification = (after as { classification?: string } | null)?.classification ?? classification;
+    }
+    await logAudit(c, { actor: who, action: decision === "merge" ? "row.merge" : "row.keep_both", targetKind: "staged_row", targetId: rowId, batchId, summary: decision === "merge" ? `Held row ${row.business_key ?? rowId.slice(0, 8)} merged into ${twin} (parked, not committed)` : `Held row ${row.business_key ?? rowId.slice(0, 8)} kept as a separate order from ${twin}`, detail: { rowId, twin, decision, classification } });
+    revalidatePath("/admin/data-sync");
+    return { success: true, data: { classification, twin } };
+  } catch (e) {
+    return fail(e, "Could not record the decision.");
   }
 }
 

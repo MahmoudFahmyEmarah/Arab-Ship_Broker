@@ -1,95 +1,44 @@
-import Link from "next/link";
-
-import {
-  requireAdmin,
-  getAdminSupabaseClient,
-} from "@/lib/admin/require-admin";
+import { requireAdmin } from "@/lib/admin/require-admin";
+import { canAccess } from "@/lib/admin/sections";
+import { getSupabaseAdminClient } from "@/lib/supabase/admin";
 import { AdminPageHeader } from "@/components/admin/AdminPageHeader";
-import { CommodityRow } from "@/components/admin/commodities/CommodityRow";
-import { CreateCommodityForm } from "@/components/admin/commodities/CreateCommodityForm";
+import { CommoditiesConsole } from "@/components/admin/commodities/CommoditiesConsole";
 import type { AdminCommodityRow } from "@/lib/admin/types";
 
-export default async function AdminCommoditiesPage({
-  searchParams,
-}: {
-  searchParams: Promise<{ inactive?: string }>;
-}) {
-  await requireAdmin({ section: "commodities" });
-  const params = await searchParams;
-  const supabase = await getAdminSupabaseClient();
-  const showInactive = params.inactive === "1";
+// Admin → Commodities — the classification rules editor (owner rulings, 25 Nov 2026). The page reads the
+// catalogue on the service role after the admin gate; every change goes through rules-actions.ts.
+export default async function AdminCommoditiesPage() {
+  const admin = await requireAdmin({ section: "commodities" });
+  const supabase = getSupabaseAdminClient();
 
-  const { data } = await supabase
-    .from("commodities")
-    .select("*")
-    .order("sort_order", { ascending: true });
+  const [cat, fam, pack, pending, version] = await Promise.all([
+    supabase.from("commodities").select("*").order("canonical_name", { ascending: true }).limit(5000),
+    supabase.from("classification_families").select("name").order("sort_order"),
+    supabase.from("packing_forms").select("name").order("sort_order"),
+    supabase.from("classification_proposals").select("id", { count: "exact", head: true }).eq("status", "pending"),
+    supabase.from("classification_ref_versions").select("version, created_at").order("version", { ascending: false }).limit(1).maybeSingle(),
+  ]);
 
-  const all = (data ?? []) as AdminCommodityRow[];
-  const commodities = showInactive ? all : all.filter((c) => c.is_active);
-
-  const dryBulk = commodities.filter((c) => c.cargo_type === "Dry Bulk");
-  const breakBulk = commodities.filter((c) => c.cargo_type === "Break Bulk");
-  const inactive = all.filter((c) => !c.is_active);
+  const rows = (cat.data ?? []) as AdminCommodityRow[];
+  const inUse = rows.filter((c) => c.is_active && !c.merged_into).length;
+  const v = version.data as { version?: number; created_at?: string } | null;
+  const loadError = cat.error ?? fam.error ?? pack.error;
 
   return (
     <div className="adm-page">
       <AdminPageHeader
         title="Commodities"
-        subtitle={`${all.length} total · ${inactive.length} inactive`}
-      >
-        {!showInactive && inactive.length > 0 && (
-          <Link href="?inactive=1" className="adm-filter-chip">Show inactive</Link>
-        )}
-      </AdminPageHeader>
-
-      <div className="adm-card" style={{ borderLeft: "2px solid var(--adm-amber-bd)" }}>
-        <p style={{ margin: 0, fontSize: 11, color: "var(--adm-muted)", lineHeight: 1.6 }}>
-          <strong style={{ color: "var(--adm-ink)" }}>Note:</strong> Deactivating a commodity hides it
-          from the cargo form dropdown. Existing listings that reference it are preserved. Changing the
-          canonical name breaks matchmaking on existing listings, so create a new record instead.
-        </p>
-      </div>
-
-      <CommoditySection title="Dry Bulk" commodities={dryBulk} />
-      <CommoditySection title="Break Bulk" commodities={breakBulk} />
-
-      {showInactive && inactive.length > 0 && (
-        <CommoditySection title="Inactive" commodities={inactive} />
-      )}
-
-      <div>
-        <div className="adm-card__head">
-          <span className="adm-card__title">Add new commodity</span>
-        </div>
-        <CreateCommodityForm />
-      </div>
-    </div>
-  );
-}
-
-function CommoditySection({
-  title,
-  commodities,
-}: {
-  title: string;
-  commodities: AdminCommodityRow[];
-}) {
-  return (
-    <div>
-      <div className="adm-card__head">
-        <span className="adm-card__title">
-          {title} <span style={{ color: "var(--adm-muted)", fontWeight: 400 }}>({commodities.length})</span>
-        </span>
-      </div>
-      {commodities.length === 0 ? (
-        <div className="adm-empty">None</div>
-      ) : (
-        <div className="adm-card-grid">
-          {commodities.map((c) => (
-            <CommodityRow key={c.id} commodity={c} />
-          ))}
-        </div>
-      )}
+        subtitle={`${inUse} in use · ${rows.length - inUse} retired or merged${v?.version ? ` · reference version ${v.version}` : ""}`}
+        warn={loadError ? `The catalogue could not be read in full (${loadError.message}).` : undefined}
+      />
+      <CommoditiesConsole
+        rows={rows}
+        families={((fam.data ?? []) as { name: string }[]).map((r) => r.name)}
+        packing={((pack.data ?? []) as { name: string }[]).map((r) => r.name)}
+        pendingProposals={pending.count ?? 0}
+        canEditRules={admin.tier === "super"}
+        canEditDetails={canAccess("commodities", admin.tier, admin.perms) === "edit"}
+      />
     </div>
   );
 }

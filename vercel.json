@@ -18,7 +18,11 @@
     },
     {
       "path": "/api/cron/email-sync",
-      "schedule": "0 1 * * *"
+      "schedule": "0 21 * * *"
+    },
+    {
+      "path": "/api/cron/email-sync?attempt=retry",
+      "schedule": "0 23 * * *"
     },
     {
       "path": "/api/cron/whatsapp-sweep",

@@ -13,7 +13,7 @@ import { searchPorts } from "@/sdk/app/ports";
 export interface CommodityNameHit {
   display_name: string;
   source: "market" | "grain" | "imsbc" | "css" | "commodity";
-  regime: "GRAIN" | "IMSBC" | "CSS" | "UNMAPPED";
+  regime: "GRAIN" | "IMSBC" | "CSS" | "UNMAPPED" | "MULTI-PARCEL";
   group_or_cat: string | null;
   form: "dry-bulk" | "break-bulk";
 }
@@ -34,7 +34,7 @@ export async function searchCommodityNames(
 
 export interface ClassificationReadout {
   matched: boolean;
-  regime?: "GRAIN" | "IMSBC" | "CSS" | "UNMAPPED";
+  regime?: "GRAIN" | "IMSBC" | "CSS" | "UNMAPPED" | "MULTI-PARCEL";
   official_name?: string | null;
   market_name?: string | null;
   group_or_cat?: string | null;

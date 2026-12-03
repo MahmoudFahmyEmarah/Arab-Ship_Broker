@@ -30,6 +30,10 @@ export function IssueDrawer({ id, onClose, onChanged, onFix, onStatus }: { id: s
   const liveVal = i.field ? snapshot[i.field] : undefined;
   const fixedOutside = i.status === "open" && i.field && fix?.after != null && String(liveVal ?? "") === String(fix.after);
 
+  // a classification rule is changed only in the rules editor; the database guard (20261126100000) refuses it here
+  const isRule = i.table_name === "market_names"
+    || (i.table_name === "commodities" && !["sort_order", "default_sf_m3t", "un_number", "imo_class", "notes", "is_mhb", "is_marine_pollutant"].includes(i.field ?? ""));
+
   const doApply = async (value?: string) => {
     setBusy(true);
     if (value != null) {
@@ -64,6 +68,7 @@ export function IssueDrawer({ id, onClose, onChanged, onFix, onStatus }: { id: s
             {fix?.rationale && <p style={{ margin: "8px 0 0", fontSize: 12, color: "var(--asb-ink-secondary)", lineHeight: 1.5 }}><strong>Rationale.</strong> {fix.rationale}</p>}
             {!fix && <p style={{ margin: "8px 0 0", fontSize: 12, color: "var(--asb-ink-secondary)" }}>No automatic value — expected: {i.expected ?? "see the rule"}. Enter the value manually or open the owning page.</p>}
             {fixedOutside && <p style={{ margin: "8px 0 0", fontSize: 12, color: "var(--asb-green)" }}>The live row already carries the suggested value — applying will just close the issue.</p>}
+            {isRule && <p style={{ margin: "8px 0 0", fontSize: 12, color: "var(--asb-ink-secondary)" }}>This is a classification rule: it is corrected in <a className="adm-link" href="/admin/commodities">Admin → Commodities</a>, as a versioned change by the owner or a super admin — not from here.</p>}
             {manual != null ? (
               <div style={{ display: "flex", gap: 6, marginTop: 10, alignItems: "center" }}>
                 <input className="adm-input" value={manual} onChange={(e) => setManual(e.target.value)} style={{ flex: 1, fontSize: 12 }} placeholder={`new value for ${i.field}`} autoFocus />
@@ -72,8 +77,8 @@ export function IssueDrawer({ id, onClose, onChanged, onFix, onStatus }: { id: s
               </div>
             ) : (
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 10 }}>
-                <button type="button" className="adm-btn small primary" disabled={!canEdit || busy || i.status !== "open" || !fix?.value || lowConf} title="Writes through the audited edit RPC (record_edit_audit) — undo from Recent edits" onClick={() => doApply()}>{busy ? "Applying…" : "Apply fix"}</button>
-                <button type="button" className="adm-btn small" disabled={!canEdit || i.status !== "open" || !i.field} title="Open the field for manual entry" onClick={() => setManual(fix?.value ?? "")}>Edit manually</button>
+                <button type="button" className="adm-btn small primary" disabled={!canEdit || busy || i.status !== "open" || !fix?.value || lowConf || isRule} title="Writes through the audited edit RPC (record_edit_audit) — undo from Recent edits" onClick={() => doApply()}>{busy ? "Applying…" : "Apply fix"}</button>
+                <button type="button" className="adm-btn small" disabled={!canEdit || i.status !== "open" || !i.field || isRule} title="Open the field for manual entry" onClick={() => setManual(fix?.value ?? "")}>Edit manually</button>
                 <button type="button" className="adm-btn small" disabled={!canEdit || i.status !== "open"} onClick={() => onStatus([i.id], "ignored")}>Ignore…</button>
                 <button type="button" className="adm-btn small" disabled={!canEdit || i.status !== "open"} title={`Feeds ${i.rule_code}'s false-positive rate`} onClick={() => onStatus([i.id], "false_positive")}>False positive</button>
                 <button type="button" className="adm-btn small ghost" disabled={!canEdit || i.status !== "open"} onClick={() => onStatus([i.id], "escalated")}>Escalate</button>

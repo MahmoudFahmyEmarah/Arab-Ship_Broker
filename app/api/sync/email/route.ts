@@ -38,6 +38,8 @@ export async function POST(req: Request) {
   const limit = Math.min(Math.max(Number(body.limit) || 25, 1), 100);
   const sinceRaw = typeof body.since === "string" ? new Date(body.since) : null;
   const since = sinceRaw && !Number.isNaN(sinceRaw.getTime()) && sinceRaw.getTime() < Date.now() ? sinceRaw : null;
+  // only the literal true: mail the ledger already holds is read by the model again for this one run
+  const reextract = body.reextract === true;
   const supabase = getSupabaseAdminClient();
   const ctx = requestContext(req.headers);
 
@@ -46,7 +48,7 @@ export async function POST(req: Request) {
       const enc = new TextEncoder();
       // Live runs leave a job_runs row; the settler records the first
       // done / empty / skipped / error event and writes it once at the end.
-      const runId = sample ? null : await startJobRun(supabase, "email-sync", { trigger: "admin", meta: { limit, since: since?.toISOString() ?? null } });
+      const runId = sample ? null : await startJobRun(supabase, "email-sync", { trigger: "admin", meta: { limit, since: since?.toISOString() ?? null, reextract } });
       const settler = new RunSettler();
       let pointHandedBack = false;   // the run sent the card a `resume` (a backfill's stop point)
       const emit = (e: SyncEvent) => {
@@ -58,7 +60,7 @@ export async function POST(req: Request) {
       };
       try {
         if (sample) await runEmailDryRun({ supabase, sampleText: sample, emit });
-        else await runEmailSync({ supabase, limit, emit, startedBy: admin.rowId, since, owner: `admin:${admin.fullName ?? admin.rowId}`, budgetMs: 240_000, maxPages: 6 });
+        else await runEmailSync({ supabase, limit, emit, startedBy: admin.rowId, since, owner: `admin:${admin.fullName ?? admin.rowId}`, budgetMs: 240_000, maxPages: 6, reextract });
       } catch (e) {
         // an unexpected throw ends a backfill too: hand the card the point it sent unless the run already handed one
         // back (which is further on) or already settled (a throw after done/empty must not pull a finished backfill
@@ -74,7 +76,7 @@ export async function POST(req: Request) {
           summary: sample
             ? (settle.ok ? `Dry run on a pasted email — ${settle.rows ?? 0} record(s) staged` : `Dry run on a pasted email failed — ${settle.error}`)
             : (settle.ok ? `Inbox sync — ${settle.rows ?? 0} record(s) staged${since ? ` (start point ${since.toISOString().slice(0, 16).replace("T", " ")} UTC)` : ""}` : `Inbox sync failed — ${settle.error}`),
-          ok: settle.ok, detail: { limit, since: since?.toISOString() ?? null, rows: settle.rows, error: settle.error ?? null },
+          ok: settle.ok, detail: { limit, since: since?.toISOString() ?? null, reextract, rows: settle.rows, error: settle.error ?? null },
         });
         try { controller.close(); } catch { /* already closed */ }
       }

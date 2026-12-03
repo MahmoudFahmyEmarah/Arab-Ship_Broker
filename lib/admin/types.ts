@@ -204,6 +204,17 @@ export type AdminCommodityRow = {
   notes: string | null;
   created_at: string;
   updated_at: string;
+  // the classification rule (contract of 18 Nov 2026) — changed only in the rules editor, as a versioned change
+  regime: "GRAIN" | "IMSBC" | "CSS" | "MULTI-PARCEL" | "UNMAPPED" | null;
+  official_code: string | null;
+  hazard_group: string | null;
+  family: string | null;
+  default_packing: string | null;
+  dry_css: boolean;
+  ref_note: string | null;
+  merged_into: string | null;
+  /** compare-and-swap revision of the rule: an editor that read an older one must look again */
+  rule_rev: number;
 };
 
 export type AdminMessageRow = {

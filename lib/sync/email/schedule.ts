@@ -2,8 +2,13 @@
 // (preview), setEmailSchedule() (stores next_run_at) and /api/cron/email-sync
 // (decides whether a wake-up is a due run, then advances next_run_at).
 //
-// Everything is computed in UTC. The owner picks the hour in their own zone;
-// the editor converts it to UTC before saving and shows both.
+// Everything is computed in UTC.
+//
+// 30 Nov 2026 (owner ruling): the inbox is synced every day at midnight in Riyadh. The site's scheduler
+// (vercel.json) wakes the route ONCE a day, at CRON_WAKE_HOUR_UTC — a slot can only run at a wake, so the slot
+// IS that hour and the editor no longer offers one. Riyadh keeps one offset all year, so the cron line never
+// drifts; Cairo reads 23:00 in winter and 00:00 in summer. A second wake two hours later (RETRY_WAKE_HOUR_UTC)
+// serves the bounded retry of a run that failed: it finds nothing due when the first one succeeded.
 
 export type ScheduleKind = "daily" | "every_n_days" | "weekly";
 
@@ -18,9 +23,20 @@ export interface ScheduleSpec {
   weekday: number;
   /** IANA zone the hour was chosen in — display only */
   tz: string | null;
+  /**
+   * After a scheduled run, commit the rows that are clean — judged ok by the data-quality gate as they stand and
+   * not held for a decision (owner ruling, 30 Nov 2026). Everything else waits in Review. On unless switched off.
+   */
+  autoCommit: boolean;
 }
 
-export const DEFAULT_SCHEDULE: ScheduleSpec = { enabled: false, kind: "daily", hourUtc: 2, intervalDays: 2, weekday: 1, tz: null };
+/** The UTC hour at which vercel.json wakes /api/cron/email-sync: 00:00 in Riyadh, all year. */
+export const CRON_WAKE_HOUR_UTC = 21;
+/** The second wake (vercel.json, ?attempt=retry): only a failed run's retry is due by then. */
+export const RETRY_WAKE_HOUR_UTC = 23;
+export const CRON_WAKE_TZ = "Asia/Riyadh";
+
+export const DEFAULT_SCHEDULE: ScheduleSpec = { enabled: false, kind: "daily", hourUtc: CRON_WAKE_HOUR_UTC, intervalDays: 2, weekday: 1, tz: CRON_WAKE_TZ, autoCommit: true };
 
 export const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
@@ -109,7 +125,14 @@ export function describeSchedule(spec: ScheduleSpec): string {
     try {
       const probe = new Date(Date.UTC(2026, 0, 15, spec.hourUtc, 0, 0)); // a fixed day; only the wall-clock offset matters
       const fmt = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: spec.tz, hour12: false });
-      local = ` (${fmt.format(probe)} ${spec.tz})`;
+      // a weekly slot late in the UTC day is already the NEXT day east of Greenwich (21:00 UTC Monday is 00:00
+      // Tuesday in Riyadh): the label names that day, so it reads as the day the owner picked
+      let day = "";
+      if (spec.kind === "weekly") {
+        const shift = Number(new Intl.DateTimeFormat("en-GB", { day: "numeric", timeZone: spec.tz }).format(probe)) - probe.getUTCDate();
+        if (shift !== 0) day = `${WEEKDAYS[(((spec.weekday + (shift > 0 ? 1 : -1)) % 7) + 7) % 7]} `;
+      }
+      local = ` (${day}${fmt.format(probe)} ${spec.tz})`;
     } catch { local = ""; }
   }
   if (spec.kind === "daily") return `Daily at ${utc}${local}`;
@@ -142,15 +165,18 @@ export function utcHourToLocal(hourUtc: number, tz: string): number {
 export function specFromRow(r: {
   schedule_enabled?: boolean | null; schedule_kind?: string | null; schedule_hour_utc?: number | null;
   schedule_interval_days?: number | null; schedule_weekday?: number | null; schedule_tz?: string | null;
+  schedule_auto_commit?: boolean | null;
 } | null | undefined): ScheduleSpec {
   if (!r) return DEFAULT_SCHEDULE;
   const kind = (["daily", "every_n_days", "weekly"] as const).includes(r.schedule_kind as ScheduleKind) ? (r.schedule_kind as ScheduleKind) : "daily";
   return {
     enabled: !!r.schedule_enabled,
     kind,
-    hourUtc: Number.isFinite(Number(r.schedule_hour_utc)) ? Number(r.schedule_hour_utc) : 2,
+    hourUtc: Number.isFinite(Number(r.schedule_hour_utc)) ? Number(r.schedule_hour_utc) : CRON_WAKE_HOUR_UTC,
     intervalDays: Number.isFinite(Number(r.schedule_interval_days)) ? Number(r.schedule_interval_days) : 2,
     weekday: Number.isFinite(Number(r.schedule_weekday)) ? Number(r.schedule_weekday) : 1,
     tz: r.schedule_tz ?? null,
+    // a row from before the column existed (null / undefined) follows the ruling: on
+    autoCommit: r.schedule_auto_commit !== false,
   };
 }

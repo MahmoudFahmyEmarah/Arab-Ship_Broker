@@ -181,6 +181,7 @@ export async function fetchCirculars(
         subject: parsed.subject ?? "(no subject)",
         date: parsed.date ? parsed.date.toISOString() : null,
         receivedAt: whenByUid.get(msg.uid as number)?.toISOString() ?? null,
+        messageId: parsed.messageId ?? null,
         text,
       });
     }

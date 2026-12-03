@@ -3,98 +3,62 @@
 import { revalidatePath } from "next/cache";
 import { getSupabaseAdminClient } from "@/lib/supabase/admin";
 import { requireAdmin } from "@/lib/admin/require-admin";
-import { gateAdminEdit, gateAdminInsert, gateSummary } from "@/lib/dq/admin-gate";
+import { gateAdminEdit, gateSummary } from "@/lib/dq/admin-gate";
 
-// Reference data, gated on the admin channel (21 Sep 2026).
+// Admin → Commodities — the fields that are NOT a classification rule.
 //
-// A commodity is PUBLISHED when is_active is true: the read policy is
-// `is_active = true`, so that boolean decides whether members can pick it and
-// whether cargo can be posted against it. Commodities carry the naming and
-// classification rules (DQ-C06, DQ-C09, DQ-D01..D05, DQ-K01/K02), several at
-// error severity — which blocks on this channel. Nothing judged these writes
-// before.
+// Since 26 Nov 2026 a commodity's rule (name, aliases, regime, code, group, family, default packing, active) is
+// changed only in the rules editor, as a versioned change by the owner or a super admin (rules-actions.ts), and
+// a database guard refuses any other writer. What is left here is presentation and reference detail that no
+// listing is classified by: where the commodity sits in the picker, its stowage factor, UN number, IMO class
+// and a free note. Any seat with Commodities edit access keeps these (owner ruling 4, 25 Nov 2026).
 //
-// Publishing or editing a published commodity is strict and fails closed.
-// Deactivating, reordering, and editing an inactive commodity are evaluated
-// for the record and never refused.
+// These edits cannot put anything new in front of members, so they are evaluated on the admin channel for the
+// record and never refused.
 
 async function actor() {
   const admin = await requireAdmin({ section: "commodities", edit: true });
-  return { client: getSupabaseAdminClient(), who: { id: admin.supabaseUserId, name: "Admin commodities" } };
+  return { client: getSupabaseAdminClient(), who: { id: admin.rowId, name: "Admin commodities" } };
 }
 
-/** Activating publishes the commodity; deactivating withdraws it. */
-export async function setCommodityActive(id: string, isActive: boolean) {
-  const { client, who } = await actor();
-  const judged = await gateAdminEdit(client, "commodities", id, { is_active: isActive }, { ...who, name: `Admin commodities · ${isActive ? "activate" : "deactivate"}` }, { strict: isActive, what: "commodity" });
-  if (!judged.ok) return { success: false, error: judged.error };
-  const { error } = await client.from("commodities").update({ is_active: isActive }).eq("id", id);
-  if (error) return { success: false, error: error.message };
-  revalidatePath("/admin/commodities");
-  return { success: true, gate: gateSummary(judged.gate) };
-}
-
-/** Presentation only — where it sits in the picker. Evaluated, never refused. */
-export async function updateCommoditySortOrder(id: string, sortOrder: number) {
-  const { client, who } = await actor();
-  const judged = await gateAdminEdit(client, "commodities", id, { sort_order: sortOrder }, { ...who, name: "Admin commodities · sort order" }, { strict: false, what: "commodity" });
-  if (!judged.ok) return { success: false, error: judged.error };
-  const { error } = await client.from("commodities").update({ sort_order: sortOrder }).eq("id", id);
-  if (error) return { success: false, error: error.message };
-  revalidatePath("/admin/commodities");
-  return { success: true, gate: gateSummary(judged.gate) };
-}
-
-/** Created active, so this publishes: strict. */
-export async function createCommodity(fields: {
-  canonical_name: string;
-  cargo_type: string;
-  imsbc_category: string;
-  is_dg: boolean;
-  is_grain: boolean;
+export interface CommodityDetails {
+  sort_order?: number;
   default_sf_m3t?: number | null;
-  un_number?: string;
-  imo_class?: string;
-  display_aliases?: string[];
-  sort_order: number;
-  notes?: string;
-}) {
-  const { client, who } = await actor();
-  const row = { ...fields, is_active: true };
-  const judged = await gateAdminInsert(client, "commodities", row, { ...who, name: "Admin commodities · create" }, { strict: true, what: "commodity" });
-  if (!judged.ok) return { success: false, error: judged.error };
-  const { error } = await client.from("commodities").insert(row);
-  if (error) return { success: false, error: error.message };
-  revalidatePath("/admin/commodities");
-  return { success: true, gate: gateSummary(judged.gate) };
+  un_number?: string | null;
+  imo_class?: string | null;
+  notes?: string | null;
 }
 
-/** Strict while the commodity is published; evaluated only when it is not. */
-export async function updateCommodity(
-  id: string,
-  fields: Partial<{
-    canonical_name: string;
-    display_aliases: string[];
-    cargo_type: string;
-    imsbc_category: string;
-    is_dg: boolean;
-    is_grain: boolean;
-    default_sf_m3t: number | null;
-    un_number: string | null;
-    imo_class: string | null;
-    sort_order: number;
-    notes: string | null;
-  }>,
-) {
+const DETAIL_KEYS = ["sort_order", "default_sf_m3t", "un_number", "imo_class", "notes"] as const;
+
+/** Sort order, stowage factor, UN number, IMO class, notes. Nothing a rule reads. */
+export async function updateCommodityDetails(id: string, fields: CommodityDetails) {
+  const patch: Record<string, unknown> = {};
+  for (const k of DETAIL_KEYS) {
+    const v = fields[k];
+    if (v === undefined) continue;
+    if (k === "sort_order") {
+      if (typeof v !== "number" || !Number.isInteger(v)) return { success: false, error: "The sort order is a whole number." };
+      patch[k] = v;
+    } else if (k === "default_sf_m3t") {
+      if (v !== null && (typeof v !== "number" || !Number.isFinite(v) || v <= 0)) return { success: false, error: "The stowage factor is a positive number, or empty." };
+      patch[k] = v;
+    } else {
+      patch[k] = typeof v === "string" && v.trim() ? v.trim() : null;
+    }
+  }
+  if (!Object.keys(patch).length) return { success: false, error: "Nothing to change." };
   const { client, who } = await actor();
-  const patch = Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined));
-  if (!Object.keys(patch).length) return { success: false, error: "nothing to change" };
-  const { data: row } = await client.from("commodities").select("is_active").eq("id", id).maybeSingle();
-  const published = !!(row as { is_active?: boolean } | null)?.is_active;
-  const judged = await gateAdminEdit(client, "commodities", id, patch, { ...who, name: "Admin commodities · edit" }, { strict: published, what: "commodity" });
+  // details gate: evaluated for the record, never refused — none of these fields classifies a listing
+  const judged = await gateAdminEdit(client, "commodities", id, patch, { ...who, name: "Admin commodities · details" }, { strict: false, what: "commodity" });
   if (!judged.ok) return { success: false, error: judged.error };
   const { error } = await client.from("commodities").update(patch).eq("id", id);
   if (error) return { success: false, error: error.message };
   revalidatePath("/admin/commodities");
   return { success: true, gate: gateSummary(judged.gate) };
+}
+
+/** Presentation only — where it sits in the picker. */
+export async function updateCommoditySortOrder(id: string, sortOrder: number) {
+  return updateCommodityDetails(id, { sort_order: sortOrder });
 }

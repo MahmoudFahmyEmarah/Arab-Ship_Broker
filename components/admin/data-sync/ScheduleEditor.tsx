@@ -1,48 +1,33 @@
 "use client";
 
-// Connections → Circulation inbox → Schedule. Daily / every N days / weekly,
-// at an hour the owner picks in their own time zone; stored as a UTC hour
-// with the zone kept for display. The preview line is the same computation
-// the cron uses (lib/sync/email/schedule.ts), so what you see is what runs.
+// Connections → Circulation inbox → Schedule. Daily / every N days / weekly, at midnight in Riyadh (owner
+// ruling, 30 Nov 2026): the site's scheduler wakes once a day at 21:00 UTC and a slot can only run at that
+// wake, so there is no hour to pick. The preview line is the same computation the cron uses
+// (lib/sync/email/schedule.ts), so what you see is what runs. The second switch decides whether a scheduled
+// run also PUBLISHES its clean rows, or only stages them for Review.
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { CalendarClock, Check } from "lucide-react";
 import { setEmailSchedule } from "@/app/(admin)/admin/data-sync/settings-actions";
 import {
-  describeSchedule, localHourToUtc, nextRunAt, utcHourToLocal, WEEKDAYS,
+  CRON_WAKE_HOUR_UTC, CRON_WAKE_TZ, describeSchedule, nextRunAt, WEEKDAYS,
   type ScheduleKind, type ScheduleSpec,
 } from "@/lib/sync/email/schedule";
 import { Btn, Seg, Switch, relTime, C } from "./ui";
-
-const two = (n: number) => String(n).padStart(2, "0");
 
 export function ScheduleEditor({ initial, connectionEnabled, onSaved }: {
   initial: ScheduleSpec;
   connectionEnabled: boolean;
   onSaved: (spec: ScheduleSpec, nextRunAt: string | null) => void;
 }) {
-  const [tz, setTz] = useState<string>(initial.tz ?? "UTC");
   const [spec, setSpec] = useState<ScheduleSpec>(initial);
-  const [hourLocal, setHourLocal] = useState<number>(initial.tz ? utcHourToLocal(initial.hourUtc, initial.tz) : initial.hourUtc);
   const [busy, setBusy] = useState(false);
 
-  // The browser's zone is the owner's zone unless the stored spec already
-  // carries one; read it after mount so server and first client render agree.
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      await Promise.resolve();
-      if (cancelled || initial.tz) return;
-      try {
-        const z = Intl.DateTimeFormat().resolvedOptions().timeZone;
-        if (z) { setTz(z); setHourLocal(utcHourToLocal(initial.hourUtc, z)); }
-      } catch { /* keep UTC */ }
-    })();
-    return () => { cancelled = true; };
-  }, [initial.tz, initial.hourUtc]);
-
-  const live = useMemo<ScheduleSpec>(() => ({ ...spec, hourUtc: localHourToUtc(hourLocal, tz), tz }), [spec, hourLocal, tz]);
+  // the slot is the hour the scheduler wakes at — midnight in Riyadh
+  const live = useMemo<ScheduleSpec>(() => ({ ...spec, hourUtc: CRON_WAKE_HOUR_UTC, tz: CRON_WAKE_TZ }), [spec]);
+  // weekly: the stored weekday is the UTC day of the 21:00 slot; the owner picks the day it is in Riyadh (the next one)
+  const riyadhWeekday = (spec.weekday + 1) % 7;
   const preview = useMemo(() => nextRunAt(live), [live]);
   const dirty = JSON.stringify(live) !== JSON.stringify(initial);
 
@@ -64,7 +49,7 @@ export function ScheduleEditor({ initial, connectionEnabled, onSaved }: {
           label="Run automatically"
         />
         <span className="ds-note">
-          {!connectionEnabled ? "Enable the connection first." : spec.enabled ? "The cron wakes hourly and runs when the next slot has passed; every run is logged to job_runs and the audit trail." : "Off — the inbox only syncs when you press Sync now."}
+          {!connectionEnabled ? "Enable the connection first." : spec.enabled ? "The scheduler wakes once a day at 21:00 UTC — midnight in Riyadh (23:00 in Cairo in winter, 00:00 in summer) — and may start up to an hour later. A run that fails, or stops with mail still waiting, continues at a second wake two hours after. Every run is logged to job_runs and the audit trail." : "Off — the inbox only syncs when you press Sync now."}
         </span>
       </div>
 
@@ -84,18 +69,24 @@ export function ScheduleEditor({ initial, connectionEnabled, onSaved }: {
               </label>
             )}
             {spec.kind === "weekly" && (
-              <select className="ds-input" style={{ width: "auto" }} value={spec.weekday}
-                onChange={(e) => setSpec((s) => ({ ...s, weekday: Number(e.target.value) }))} aria-label="Weekday">
+              <select className="ds-input" style={{ width: "auto" }} value={riyadhWeekday}
+                onChange={(e) => setSpec((s) => ({ ...s, weekday: (Number(e.target.value) + 6) % 7 }))} aria-label="Weekday (Riyadh)">
                 {WEEKDAYS.map((d, i) => <option key={d} value={i}>{d}</option>)}
               </select>
             )}
-            <label className="ds-row" style={{ gap: 6, fontSize: 13, color: C.ink2 }}>
-              at
-              <select className="ds-input" style={{ width: "auto" }} value={hourLocal} onChange={(e) => setHourLocal(Number(e.target.value))} aria-label="Hour">
-                {Array.from({ length: 24 }, (_, h) => <option key={h} value={h}>{two(h)}:00</option>)}
-              </select>
-              <span className="ds-note">{tz} · {two(live.hourUtc)}:00 UTC</span>
-            </label>
+            <span className="ds-note">at 00:00 Riyadh time · 21:00 UTC{spec.kind === "weekly" ? ` (${WEEKDAYS[spec.weekday]} in UTC)` : ""}</span>
+          </div>
+          <div className="ds-row">
+            <Switch
+              checked={spec.autoCommit} disabled={busy}
+              onChange={(v) => setSpec((s) => ({ ...s, autoCommit: v }))}
+              label="Publish clean rows automatically"
+            />
+            <span className="ds-note">
+              {spec.autoCommit
+                ? "After each scheduled run, cargo listings that pass the data-quality gate are committed and the site updates by itself. Rows held for a decision (a possible duplicate, a new listing under an unknown commodity, an unknown port), rows the gate blocked, listings an administrator rejected or flagged, and vessels wait in Review. Each batch can still be undone."
+                : "Off — a scheduled run only stages. Nothing reaches the site until someone commits the batch in Review."}
+            </span>
           </div>
           <div className="ds-row" style={{ fontSize: 13, color: C.ink }}>
             <CalendarClock size={15} color={C.brass} />

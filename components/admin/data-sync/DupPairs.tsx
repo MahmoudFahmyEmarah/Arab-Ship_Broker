@@ -9,7 +9,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { GitMerge, RefreshCcw } from "lucide-react";
-import { findDuplicatePairs, mergeStagedRows, type DupPair } from "@/app/(admin)/admin/data-sync/actions";
+import { decideHeldDuplicate, findDuplicatePairs, mergeStagedRows, type DupPair } from "@/app/(admin)/admin/data-sync/actions";
 import { Badge, Btn, Card, SectionLabel, C } from "./ui";
 
 const DISMISS_KEY = "ds:dupes:dismissed";
@@ -40,12 +40,28 @@ export function DupPairs({ batchId, onMerged }: { batchId: string; onMerged: () 
     return () => { cancelled = true; };
   }, [load]);
 
-  const visible = (pairs ?? []).filter((p) => !dismissed.has(p.id));
+  // a HELD row is never hidden by a local dismissal: it stays until it is decided on the server
+  const visible = (pairs ?? []).filter((p) => p.hold || !dismissed.has(p.id));
   if (pairs === null || visible.length === 0) return null;
+
+  // A row held at staging as a possible duplicate: Merge parks it, Keep both releases it as a new listing.
+  const decide = async (p: DupPair, decision: "keep" | "merge") => {
+    const held = p.sides.find((s) => !s.keep)!;
+    setBusy(p.id);
+    const r = await decideHeldDuplicate(held.id, decision);
+    setBusy(null);
+    if (!r.success) { toast.error(r.error); return; }
+    toast.success(decision === "merge"
+      ? `Merged · the held row is parked and will not create a second listing (${r.data.twin} stays as it is)`
+      : `Kept as a separate order · the row is now ${r.data.classification}`);
+    await load();
+    await onMerged();
+  };
 
   const merge = async (p: DupPair) => {
     const keep = p.sides.find((s) => s.keep)!;
     const drop = p.sides.find((s) => !s.keep)!;
+    if (drop.origin === "live") return;   // only a staged row or a queue entry can be the dropped side
     setBusy(p.id);
     const r = await mergeStagedRows(keep.id, drop.id, drop.origin);
     setBusy(null);
@@ -69,7 +85,7 @@ export function DupPairs({ batchId, onMerged }: { batchId: string; onMerged: () 
       {visible.map((p) => (
         <Card key={p.id}>
           <div className="ds-row" style={{ marginBottom: 10 }}>
-            <Badge tone="updated" title={p.rule === "DQ-U03" ? "Same order under two refs" : "Same ship with and without an IMO"}>{p.rule}</Badge>
+            <Badge tone={p.hold ? "invalid" : "updated"} title={p.hold ? "Held as a possible duplicate — not committed until decided" : p.rule === "DQ-U03" ? "Same order under two refs" : "Same ship with and without an IMO"}>{p.hold ? "Held" : p.rule}</Badge>
             <span style={{ fontSize: 14, fontWeight: 600, color: C.navy }}>{p.title}</span>
             <span className="ds-note">{p.why}</span>
           </div>
@@ -91,11 +107,19 @@ export function DupPairs({ batchId, onMerged }: { batchId: string; onMerged: () 
               </div>
             ))}
           </div>
-          <div className="ds-row" style={{ marginTop: 10 }}>
-            <Btn kind="primary" size="sm" icon={<GitMerge size={13} />} busy={busy === p.id} onClick={() => merge(p)}>Merge into kept row</Btn>
-            <Btn kind="ghost" size="sm" disabled={!!busy} onClick={() => dismiss(p)}>Not a duplicate</Btn>
-            <span className="ds-note ds-push">Reversible — the parked row keeps its data and can be restored from its drawer.</span>
-          </div>
+          {p.hold ? (
+            <div className="ds-row" style={{ marginTop: 10 }}>
+              <Btn kind="primary" size="sm" icon={<GitMerge size={13} />} busy={busy === p.id} onClick={() => decide(p, "merge")}>Merge — same cargo</Btn>
+              <Btn kind="ghost" size="sm" disabled={!!busy} onClick={() => decide(p, "keep")}>Keep both — separate orders</Btn>
+              <span className="ds-note ds-push">The held row is not committed until you choose. Merge parks it (restorable from its drawer); nothing live is changed.</span>
+            </div>
+          ) : (
+            <div className="ds-row" style={{ marginTop: 10 }}>
+              <Btn kind="primary" size="sm" icon={<GitMerge size={13} />} busy={busy === p.id} onClick={() => merge(p)}>Merge into kept row</Btn>
+              <Btn kind="ghost" size="sm" disabled={!!busy} onClick={() => dismiss(p)}>Not a duplicate</Btn>
+              <span className="ds-note ds-push">Reversible — the parked row keeps its data and can be restored from its drawer.</span>
+            </div>
+          )}
         </Card>
       ))}
     </div>

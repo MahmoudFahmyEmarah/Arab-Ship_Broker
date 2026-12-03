@@ -9,6 +9,8 @@ export interface EmailMsg {
   date: string | null;
   /** the server's INTERNALDATE (ISO) — the checkpoint clock; the header date can be anything */
   receivedAt?: string | null;
+  /** the RFC Message-ID header — the message's identity in the ledger (the IMAP UID in `id` is not stable) */
+  messageId?: string | null;
   text: string;
 }
 

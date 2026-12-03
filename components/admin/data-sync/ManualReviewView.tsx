@@ -8,16 +8,18 @@
 //     these on the way in, because a cargo with no identifiable port feeds no
 //     distance, no Voy OPEX and no Ports DA. Map the text to an existing port
 //     (an alias) or declare it an area with a nominated reference port.
+//   • Senders — senders no broker is linked to (25 Nov 2026), and the broker list itself (SenderReview.tsx).
+//     Commodities are mapped — as an alias or as a new commodity — in CommodityMapModal.tsx.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { Loader2, Check, X, ArrowRight, Ban, PackageSearch, Ship, Mail, Wrench, ExternalLink, Clipboard, Anchor, RefreshCw } from "lucide-react";
+import { Loader2, Check, ArrowRight, Ban, PackageSearch, Ship, Mail, Wrench, ExternalLink, Clipboard, Anchor, RefreshCw, Undo2 } from "lucide-react";
 import { ENUMS } from "@/lib/sync/preview";
 import { normalizeFlag } from "@/lib/geo/flag-states";
 import { isValidImo } from "@/lib/sync/imo";
 import { parseEquasisPaste, equasisPasteHasData } from "@/lib/sync/equasis-paste";
 import {
-  listCommodityQueue, resolveCommodityReview, ignoreCommodityReview, listVesselQueue, resolveVesselReview, ignoreVesselReview, resolveVesselQueuePatchOnly, findVesselQueueMatches, sendVesselQueueTeaser,
+  listCommodityQueue, ignoreCommodityReview, listVesselQueue, resolveVesselReview, ignoreVesselReview, resolveVesselQueuePatchOnly, findVesselQueueMatches, sendVesselQueueTeaser,
   listInvalidStaged, listFlagStates, listOrganizationNames,
   listPortQueue, resolvePortReview, ignorePortReview, sweepPortQueue, listPortsForPicker,
   type CommodityQueueRow, type VesselQueueRow, type MatchView, type InvalidStagedRow,
@@ -27,31 +29,39 @@ import {
 import { StagedEditDrawer } from "./StagedEditDrawer";
 import { getSupabaseBrowserClient } from "@/lib/supabase/browser";
 import { exactPortMatch } from "@/lib/ports/port-search";
-import { Badge, Btn, Card, Seg, C, btn } from "./ui";
+import { undoCommodityMapping } from "@/app/(admin)/admin/data-sync/review-actions";
+import { Badge, Btn, Seg, C, btn } from "./ui";
+import { Empty, Loading, ModalShell, StatusFilter, StatusPill, iconChip, listStyle, rowStyle, spin } from "./review-shared";
+import { CommodityMapModal } from "./CommodityMapModal";
+import { SenderQueue } from "./SenderReview";
 
 type Status = "pending" | "mapped" | "ignored";
 
-type Queue = "commodities" | "vessels" | "ports" | "invalid";
+type Queue = "commodities" | "vessels" | "ports" | "senders" | "invalid";
 
 export function ManualReviewView({ onPendingChange }: { onPendingChange?: (n: number) => void }) {
   const [queue, setQueue] = useState<Queue>("commodities");
   const [invalidCount, setInvalidCount] = useState(0);
   const [portCount, setPortCount] = useState(0);
+  const [senderCount, setSenderCount] = useState(0);
 
   const refreshBadge = useCallback(async () => {
     const r = await countQueues();
     if (!r.success) return;
-    const { commodities: cc, vessels: vc, invalid: ic, ports: pc } = r.data;
+    const { commodities: cc, vessels: vc, invalid: ic, ports: pc, senders: sc } = r.data;
     setInvalidCount(ic);
     setPortCount(pc);
+    setSenderCount(sc);
+    // senders are not counted in the tab's badge: their cargoes are let through, nothing waits on them
     onPendingChange?.(cc + vc + ic + pc);
   }, [onPendingChange]);
   useEffect(() => { let c = false; (async () => { await Promise.resolve(); if (!c) await refreshBadge(); })(); return () => { c = true; }; }, [refreshBadge]);
 
   const HINT: Record<Queue, string> = {
-    commodities: "Commodity names the classifier could not map to an ASB regime.",
+    commodities: "Commodity names the catalogue does not know. New cargoes under them are held until the name is mapped.",
     vessels: "Ships circulated without an IMO — confirm identity against Equasis, then sync.",
     ports: "Port names with no LOCODE yet. Resolving one reclassifies every row that used it.",
+    senders: "Senders no broker is linked to yet, and the broker list. Their cargoes are not held.",
     invalid: "Staged rows the data-quality gate blocked. Fix the flagged field to release them.",
   };
 
@@ -64,6 +74,7 @@ export function ManualReviewView({ onPendingChange }: { onPendingChange?: (n: nu
             { value: "commodities", label: "Commodities" },
             { value: "vessels", label: "Vessels (no IMO)" },
             { value: "ports", label: "Ports", count: portCount },
+            { value: "senders", label: "Senders", count: senderCount },
             { value: "invalid", label: "Needs fixing", count: invalidCount },
           ] as const}
         />
@@ -72,6 +83,7 @@ export function ManualReviewView({ onPendingChange }: { onPendingChange?: (n: nu
       {queue === "commodities" ? <CommodityQueue onChange={refreshBadge} />
         : queue === "vessels" ? <VesselQueue onChange={refreshBadge} />
         : queue === "ports" ? <PortQueue onChange={refreshBadge} />
+        : queue === "senders" ? <SenderQueue onChange={refreshBadge} />
         : <InvalidQueue onChange={refreshBadge} />}
     </div>
   );
@@ -185,11 +197,21 @@ function CommodityQueue({ onChange }: { onChange: () => void }) {
     await reload();
   };
 
+  const undo = async (r: CommodityQueueRow) => {
+    if (!confirm(`Undo the mapping of "${r.raw_name}"${r.mapped_name ? ` to ${r.mapped_name}` : ""}? The listings it relinked go back to how they were, rows it released in Review are held again${r.resolution === "new" ? ", and the commodity it created is removed" : ""}. The name returns to Pending.`)) return;
+    setBusy(r.id);
+    const res = await undoCommodityMapping(r.id);
+    setBusy(null);
+    if (!res.success) { toast.error(res.error); return; }
+    toast.success(`Mapping undone — ${res.data.restored} listing(s) restored${res.data.heldAgain ? `, ${res.data.heldAgain} row(s) in Review held again` : ""}${res.data.left ? `, ${res.data.left} left as they are because they changed since` : ""}.`);
+    await reload();
+  };
+
   return (
     <>
       <StatusFilter status={status} setStatus={setStatus as (s: string) => void} mapped="mapped" />
       {rows === null ? <Loading /> : rows.length === 0 ? (
-        <Empty icon={<PackageSearch size={26} />} text={status === "pending" ? "Nothing to review — every commodity resolved to a known regime." : `No ${status} commodities.`} />
+        <Empty icon={<PackageSearch size={26} />} text={status === "pending" ? "Nothing to review — every commodity name is in the catalogue." : `No ${status} commodities.`} />
       ) : (
         <div style={listStyle}>
           {rows.map((r, i) => (
@@ -206,14 +228,23 @@ function CommodityQueue({ onChange }: { onChange: () => void }) {
                   <button onClick={() => ignore(r)} disabled={busy === r.id} style={btn("ghost")}>
                     {busy === r.id ? <Loader2 size={14} style={spin} /> : <Ban size={14} />} Ignore
                   </button>
-                  <button onClick={() => setResolving(r)} style={btn("primary")}>Assign regime <ArrowRight size={14} /></button>
+                  <button onClick={() => setResolving(r)} style={btn("primary")}>Map this name <ArrowRight size={14} /></button>
                 </>
+              ) : status === "mapped" ? (
+                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                  {r.mapped_name && <span style={{ fontSize: 12.5, color: C.ink2 }}>→ {r.mapped_name}{r.resolution === "new" ? " (new)" : ""}</span>}
+                  {r.resolution ? (
+                    <button onClick={() => undo(r)} disabled={busy === r.id} style={btn("ghost")} title="Put the listings and the catalogue back as they were">
+                      {busy === r.id ? <Loader2 size={14} style={spin} /> : <Undo2 size={14} />} Undo
+                    </button>
+                  ) : <StatusPill status={r.status} good="mapped" />}
+                </div>
               ) : <StatusPill status={r.status} good="mapped" />}
             </div>
           ))}
         </div>
       )}
-      {resolving && <CommodityModal row={resolving} onClose={() => setResolving(null)} onDone={async () => { setResolving(null); await reload(); }} />}
+      {resolving && <CommodityMapModal row={resolving} onClose={() => setResolving(null)} onDone={async () => { setResolving(null); await reload(); }} />}
     </>
   );
 }
@@ -678,56 +709,6 @@ function VesselModal({ row, onClose, onDone }: { row: VesselQueueRow; onClose: (
   );
 }
 
-// ── commodity resolve modal ──────────────────────────────────────────────────
-function CommodityModal({ row, onClose, onDone }: { row: CommodityQueueRow; onClose: () => void; onDone: () => void }) {
-  const [canonical, setCanonical] = useState(row.raw_name);
-  const [category, setCategory] = useState("");
-  const [cargoType, setCargoType] = useState<string>(ENUMS.cargoType[0]);
-  const [imsbc, setImsbc] = useState<string>("Non_DG");
-  const [isGrain, setIsGrain] = useState(false);
-  const [isDg, setIsDg] = useState(false);
-  const [notes, setNotes] = useState("");
-  const [saving, setSaving] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => { const k = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); }; window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, [onClose]);
-  const changeImsbc = (v: string) => { setImsbc(v); if (v === "DG") setIsDg(true); };
-
-  const submit = async () => {
-    setSaving(true);
-    const res = await resolveCommodityReview(row.id, { canonical, cargoType, imsbc, category: category || null, isGrain, isDg, notes: notes || null });
-    setSaving(false);
-    if (!res.success) { toast.error(res.error); return; }
-    toast.success(`"${canonical}" added to the commodity dictionary.`);
-    onDone();
-  };
-
-  const field: React.CSSProperties = { width: "100%", padding: "8px 10px", borderRadius: 7, border: `1px solid ${C.line}`, font: "inherit", fontSize: 13.5, color: C.ink, background: "#fff" };
-  const label: React.CSSProperties = { fontSize: 12, fontWeight: 600, color: C.ink2, marginBottom: 5, display: "block" };
-  return (
-    <ModalShell innerRef={ref} onClose={onClose} title="Assign regime" subtitle="Creates or updates a row in the commodity dictionary.">
-      <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-        <div><label style={label}>Canonical name</label><input value={canonical} onChange={(e) => setCanonical(e.target.value)} style={field} /></div>
-        <div><label style={label}>Category label <span style={{ color: C.ink3, fontWeight: 400 }}>(optional)</span></label><input value={category} onChange={(e) => setCategory(e.target.value)} placeholder="e.g. Grains, Fertilisers" style={field} /></div>
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: 14 }}>
-          <div><label style={label}>Cargo type</label><select value={cargoType} onChange={(e) => setCargoType(e.target.value)} style={field}>{ENUMS.cargoType.map((o) => <option key={o} value={o}>{o}</option>)}</select></div>
-          <div><label style={label}>IMSBC category</label><select value={imsbc} onChange={(e) => changeImsbc(e.target.value)} style={field}>{ENUMS.imsbc.map((o) => <option key={o} value={o}>{o}</option>)}</select></div>
-        </div>
-        <div style={{ display: "flex", gap: 22 }}>
-          <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13.5, color: C.ink2, cursor: "pointer" }}><input type="checkbox" checked={isGrain} onChange={(e) => setIsGrain(e.target.checked)} /> Grain regime</label>
-          <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13.5, color: C.ink2, cursor: "pointer" }}><input type="checkbox" checked={isDg} onChange={(e) => setIsDg(e.target.checked)} /> Dangerous goods</label>
-        </div>
-        <div><label style={label}>Notes <span style={{ color: C.ink3, fontWeight: 400 }}>(optional)</span></label><textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} style={{ ...field, resize: "vertical" }} /></div>
-      </div>
-      <div style={{ display: "flex", gap: 10, marginTop: 22 }}>
-        <button onClick={submit} disabled={saving || !canonical.trim()} style={{ ...btn("primary"), opacity: saving || !canonical.trim() ? 0.5 : 1 }}>
-          {saving ? <Loader2 size={15} style={spin} /> : <Check size={15} />} Resolve &amp; add
-        </button>
-        <button onClick={onClose} style={btn("ghost")}>Cancel</button>
-      </div>
-    </ModalShell>
-  );
-}
-
 // ── Ports queue ──────────────────────────────────────────────────────────────
 // Port text nobody has placed yet. Two ways out: it is a spelling of a port we
 // already hold (an alias), or it is an area that nominates a reference port.
@@ -931,21 +912,7 @@ function PortModal({ row, onClose, onDone }: { row: PortQueueRow; onClose: () =>
   );
 }
 
-// ── shared bits ──────────────────────────────────────────────────────────────
-const spin: React.CSSProperties = { animation: "ds-spin 1s linear infinite" };
-const listStyle: React.CSSProperties = {
-  border: "2px ridge var(--asb-line)", borderRadius: "var(--r-soft-16)", overflow: "hidden",
-  background: C.card, boxShadow: "var(--sh-card)",
-};
-const iconChip: React.CSSProperties = {
-  width: 34, height: 34, borderRadius: "var(--r-soft-10)", background: C.brassBg, color: C.brassDeep,
-  display: "flex", alignItems: "center", justifyContent: "center", flex: "none",
-};
-const rowStyle = (i: number): React.CSSProperties => ({
-  display: "flex", alignItems: "center", gap: 14, flexWrap: "wrap",
-  padding: "12px 16px", borderTop: i ? "1px solid var(--ccx-line2)" : "none",
-});
-
+// ── shared bits live in review-shared.tsx ───────────────────────────────────
 /** How much of a queued row's identity is actually filled in. Not a model
  *  confidence — there is no such score — just which fields arrived. */
 function IdentityLadder({ present, total, label }: { present: number; total: number; label: string }) {
@@ -958,53 +925,6 @@ function IdentityLadder({ present, total, label }: { present: number; total: num
         ))}
       </div>
       <div className="ds-ladder__label">{label}</div>
-    </div>
-  );
-}
-
-const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
-
-function StatusFilter({ status, setStatus, mapped }: { status: string; setStatus: (s: string) => void; mapped: string }) {
-  return (
-    <div style={{ marginBottom: 12 }}>
-      <Seg
-        value={status} onChange={setStatus}
-        options={["pending", mapped, "ignored"].map((s) => ({ value: s, label: cap(s) }))}
-      />
-    </div>
-  );
-}
-
-function StatusPill({ status, good }: { status: string; good: string }) {
-  return <Badge tone={status === good ? "new" : "neutral"}>{status}</Badge>;
-}
-
-function Loading() { return <div className="ds-empty"><Loader2 size={20} className="ds-spin" /></div>; }
-function Empty({ icon, text }: { icon: React.ReactNode; text: string }) {
-  return (
-    <Card>
-      <div className="ds-empty">
-        <div style={{ opacity: 0.4, marginBottom: 8 }}>{icon}</div>
-        {text}
-      </div>
-    </Card>
-  );
-}
-
-function ModalShell({ innerRef, title, subtitle, onClose, children }: { innerRef: React.RefObject<HTMLDivElement | null>; title: string; subtitle?: string; onClose: () => void; children: React.ReactNode }) {
-  return (
-    <div ref={innerRef} onMouseDown={(e) => { if (e.target === innerRef.current) onClose(); }}
-      style={{ position: "fixed", inset: 0, background: "rgba(10,26,47,.34)", zIndex: 60, display: "flex", alignItems: "center", justifyContent: "center", padding: 20 }}>
-      <div style={{ width: "min(560px, 96vw)", maxHeight: "92vh", overflowY: "auto", background: C.card, borderRadius: "var(--r-soft-16)", border: "2px ridge var(--asb-line)", boxShadow: "var(--sh-dropdown)" }}>
-        <div style={{ display: "flex", alignItems: "flex-start", gap: 12, padding: "16px 20px", borderBottom: "1px solid var(--ccx-line2)" }}>
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div className="ds-drawer__title">{title}</div>
-            {subtitle && <div className="ds-drawer__sub">{subtitle}</div>}
-          </div>
-          <button type="button" onClick={onClose} className="ds-close" aria-label="Close"><X size={16} /></button>
-        </div>
-        <div style={{ padding: "20px 22px" }}>{children}</div>
-      </div>
     </div>
   );
 }

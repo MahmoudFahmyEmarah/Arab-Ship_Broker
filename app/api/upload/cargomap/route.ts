@@ -27,6 +27,8 @@ import { getSupabaseAdminClient } from "@/lib/supabase/admin";
 import { XlsxSource, stageBatch } from "@/lib/sync";
 import { SYNC_INLINE_MAX_BYTES } from "@/lib/sync/xlsx-source";
 import { enqueueUploadJob } from "@/lib/sync/upload-jobs";
+import { sha256Hex } from "@/lib/sync/upload-target";
+import { findPriorUpload, repeatUploadMessage } from "@/lib/sync/upload-repeat";
 import type { ParsedSheet } from "@/lib/sync/types";
 import { setWatermark } from "@/lib/sync/state";
 import { logAudit, requestContext } from "@/lib/admin/data-sync-audit";
@@ -88,6 +90,18 @@ export async function POST(req: Request) {
 
   const supabase = getSupabaseAdminClient();
   const ctx = requestContext(req.headers);
+  // The same workbook again (owner ruling, 25 Nov 2026): if these exact bytes already stand as a batch — in
+  // Review or committed — stop here, before anything is parsed, and say which batch. `force=1` stages it anyway.
+  const fileSha256 = sha256Hex(buffer);
+  const force = form.get("force") === "1";
+  if (!force) {
+    const prior = await findPriorUpload(supabase, fileSha256);
+    if (prior) {
+      const message = repeatUploadMessage(prior);
+      await logAudit(supabase, { actor: { id: admin.rowId, name: admin.fullName }, ctx, action: "run.upload", targetKind: "batch", targetId: prior.batchId, batchId: prior.batchId, summary: `Upload of ${file.name} stopped — the same file is already ${prior.status === "committed" ? "synced" : "staged"}`, detail: { file: file.name, bytes: buffer.length, checksum: fileSha256, prior } });
+      return NextResponse.json({ error: message, alreadySynced: prior }, { status: 409 });
+    }
+  }
   try {
     // D11: the decision is made on BYTES, so nothing large is parsed here.
     if (buffer.length > SYNC_INLINE_MAX_BYTES) {
@@ -117,6 +131,7 @@ export async function POST(req: Request) {
       startedBy,
       label: `UP-${new Date().toISOString().slice(0, 10)}`,
       budgetMs: STAGE_BUDGET_MS,
+      fileSha256,
     });
 
     // Record when the last workbook was processed (stored for visibility; the
