@@ -14,7 +14,7 @@ import type { DashboardFeed, DomainSnapshot, HealthChip, RangeKey, Thresholds, V
 import {
   RANGE_KEYS, RANGE_LABEL, THRESHOLD_KEYS, THRESHOLD_META, agoOf, buildAlerts, buildChips, buildTasks, fmtClock, fmtClockCairo, fmtInt, normalizeThresholds,
 } from "@/lib/admin/dashboard/model";
-import { saveAlertThresholds } from "@/app/(admin)/admin/dashboard/actions";
+import { runDashboardJob, saveAlertThresholds } from "@/app/(admin)/admin/dashboard/actions";
 import { Dot, Panel, StatePill } from "./ui";
 import { MarketPulse } from "./MarketPulse";
 import { UsersPanel } from "./UsersPanel";
@@ -45,6 +45,7 @@ export function AdminDashboard({
   const [thOpen, setThOpen] = React.useState(false);
   const [th, setTh] = React.useState<Thresholds>(() => normalizeThresholds(feed?.thresholds));
   const [saving, startSave] = React.useTransition();
+  const [running, startRun] = React.useTransition();
 
   React.useEffect(() => { setTh(normalizeThresholds(feed?.thresholds)); }, [feed?.thresholds]);
 
@@ -233,7 +234,15 @@ export function AdminDashboard({
               {drawer.drawer.secondary && (drawer.drawer.secondary.external
                 ? <a href={drawer.drawer.secondary.href} target="_blank" rel="noreferrer" className="adb-btn">{drawer.drawer.secondary.label}</a>
                 : <Link href={drawer.drawer.secondary.href} className="adb-btn">{drawer.drawer.secondary.label}</Link>)}
-              {drawer.drawer.fix && (drawer.drawer.fix.external
+              {drawer.drawer.fix && drawer.drawer.fix.href.startsWith("/api/cron/")
+                ? <button type="button" className="adb-btn is-primary" disabled={running} onClick={() => {
+                    const job = drawer.drawer.fix!.href.replace("/api/cron/", "");
+                    startRun(async () => {
+                      const r = await runDashboardJob(job);
+                      if (r.success) { toast.success(r.message); router.refresh(); } else toast.error(r.message);
+                    });
+                  }}>{running ? "Running…" : drawer.drawer.fix.label}</button>
+                : drawer.drawer.fix && (drawer.drawer.fix.external
                 ? <a href={drawer.drawer.fix.href} target="_blank" rel="noreferrer" className="adb-btn is-primary">{drawer.drawer.fix.label}</a>
                 : <Link href={drawer.drawer.fix.href} className="adb-btn is-primary">{drawer.drawer.fix.label}</Link>)}
             </div>
