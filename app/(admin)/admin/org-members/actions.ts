@@ -63,7 +63,9 @@ export type ContactRow = {
 export async function listContacts(q?: string): Promise<{ ok: true; rows: ContactRow[] } | { ok: false; error: string }> {
   try {
     await requireAdmin({ section: "orgmembers" });
-    const c = await getAdminSupabaseClient();
+    // fn_contacts_overview is service-role only (20260910170000): the cookie session cannot call it, so the registry read as empty.
+    const { getSupabaseAdminClient } = await import("@/lib/supabase/admin");
+    const c = getSupabaseAdminClient();
     const { data, error } = await c.rpc("fn_contacts_overview", { p_q: q ?? null, p_limit: 300 });
     if (error) return { ok: false, error: error.message };
     return { ok: true, rows: (data ?? []) as ContactRow[] };

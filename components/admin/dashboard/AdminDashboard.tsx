@@ -12,7 +12,7 @@ import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import type { DashboardFeed, DomainSnapshot, HealthChip, RangeKey, Thresholds, VercelSnapshot } from "@/lib/admin/dashboard/types";
 import {
-  RANGE_KEYS, RANGE_LABEL, THRESHOLD_KEYS, THRESHOLD_META, ageOf, buildAlerts, buildChips, buildTasks, fmtClock, fmtClockCairo, fmtInt, normalizeThresholds,
+  RANGE_KEYS, RANGE_LABEL, THRESHOLD_KEYS, THRESHOLD_META, agoOf, buildAlerts, buildChips, buildTasks, fmtClock, fmtClockCairo, fmtInt, normalizeThresholds,
 } from "@/lib/admin/dashboard/model";
 import { saveAlertThresholds } from "@/app/(admin)/admin/dashboard/actions";
 import { Dot, Panel, StatePill } from "./ui";
@@ -61,7 +61,7 @@ export function AdminDashboard({
   }, [drawer]);
 
   const stale = !feed;
-  const freshText = feed ? `refreshed ${ageOf(feed.generated_at, new Date(loadedAt))} ago` : "no data";
+  const freshText = feed ? `refreshed ${agoOf(feed.generated_at, new Date(loadedAt))}` : "no data";
   const bad = chips.filter((c) => c.level === "crit").length;
   const warn = chips.filter((c) => c.level === "warn").length;
   const na = chips.filter((c) => c.level === "info").length;

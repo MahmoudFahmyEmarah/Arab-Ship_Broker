@@ -37,6 +37,8 @@ const ANSWER_TYPE_COLORS: Record<string, string> = {
   multi_select: "bg-indigo-50 text-indigo-700 border-indigo-200",
 };
 
+export const metadata = { title: "Safety questions · Admin" };
+
 export default async function AdminSafetyQuestionsPage() {
   await requireAdmin({ section: "safety" });
   const supabase = await getAdminSupabaseClient();

@@ -86,10 +86,10 @@ export function RecapComposer({ view, onClose }: { view: FixtureRoomView; onClos
             </>
           ) : null}
           <div className="nrx__field"><label htmlFor="nrx-body">{channel === "email" ? "Recap" : "Message"}</label><textarea id="nrx-body" className="nrx__ta" rows={11} value={body} onChange={(e) => setBody(e.target.value)} /></div>
-          {channel === "whatsapp" && <div className="nrx__wa"><IcWhatsapp /> Delivered from the ASB business line once the notification module is live.</div>}
+          {channel === "whatsapp" && <div className="nrx__wa"><IcWhatsapp /> WhatsApp delivery is not available yet: copy the text and send it yourself.</div>}
         </div>
         <div className="nrx__ft">
-          <span className="nrx__note">{disclosed ? "Counterparty released · the ASB desk sends it on." : "Counterparty masked · the ASB desk relays this recap."} Direct sending arrives with notifications.</span>
+          <span className="nrx__note">{disclosed ? "Counterparty released." : "Counterparty masked."} Publishing a recap already notifies both principals in the portal; this draft is for sending your own copy: copy or download it.</span>
           <div className="nrx__actions">
             <button type="button" className="asb-btn" onClick={() => downloadText(`Fixture-${room.ref}-${latest ? `recap-v${latest.versionNo}` : "summary"}.txt`, text)}>Download</button>
             <button type="button" className="asb-btn primary" onClick={copy} data-testid="recap-copy">{copied ? "Copied ✓" : "Copy recap"}</button>

@@ -1703,7 +1703,8 @@
 /* Tariff Packs (design step 6): the design's cards are divs with role=button; here they are list items holding one link,
    and the kv pairs are a definition list, so reset the semantic elements to the design's boxes. */
 .pm-scope .pd-band--navy { background: linear-gradient(135deg, var(--asb-navy), var(--asb-navy-deep)); padding-bottom: 18px; }
-.pm-scope .pd-band__title { margin: 0; }
+/* The app's base layer colours every heading navy; a band title sits on the navy band and must take the band's own colour. */
+.pm-scope .pd-band__title { margin: 0; color: inherit; }
 .pm-scope .tp-h { margin-left: 0; margin-right: 0; }
 .pm-scope ul.tp-grid { list-style: none; margin: 0; padding: 0; }
 .pm-scope .tp-card { padding: 0; }

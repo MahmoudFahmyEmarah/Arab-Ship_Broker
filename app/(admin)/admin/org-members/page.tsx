@@ -5,7 +5,7 @@ import { listContacts, listPendingRequests } from "./actions";
 import { ContactsRegistry } from "@/components/admin/ContactsRegistry";
 import { canAccess } from "@/lib/admin/sections";
 
-export const metadata = { title: "Company Members Admin" };
+export const metadata = { title: "Company Members · Admin" };
 
 export default async function AdminOrgMembersPage() {
   const admin = await requireAdmin({ section: "orgmembers" });

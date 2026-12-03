@@ -9,6 +9,8 @@ import { attestSource, createDraft, createPublisher, decideStagedRule, publishVe
 
 export const dynamic = "force-dynamic";
 
+export const metadata = { title: "Port tariffs · Admin" };
+
 export default async function PortTariffsPage({ searchParams }: { searchParams: Promise<{ message?: string; error?: string }> }) {
   await requireAdmin({ section: "porttariffs" });
   const db = getSupabaseAdminClient();

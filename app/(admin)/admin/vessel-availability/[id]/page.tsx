@@ -77,6 +77,8 @@ function fmt(iso: string | null) {
   });
 }
 
+export const metadata = { title: "Vessel position · Admin" };
+
 export default async function AdminVesselAvailabilityDetailPage({
   params,
 }: {

@@ -43,6 +43,8 @@ function fmtFull(iso: string | null) {
   });
 }
 
+export const metadata = { title: "User · Admin" };
+
 export default async function AdminUserDetailPage({
   params,
 }: {

@@ -6,6 +6,8 @@ import { CargoForm } from "@/components/cargo/CargoForm";
 import { CargoListingRow } from "@/lib/schemas/cargo";
 import { canManageMarketListing } from "@/sdk/app/market";
 
+export const metadata = { title: "Edit cargo · Arab ShipBroker" };
+
 export default async function EditCargoPage({
   params,
 }: {

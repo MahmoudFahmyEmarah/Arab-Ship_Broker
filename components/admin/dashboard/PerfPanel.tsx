@@ -6,7 +6,7 @@
 // log shipped) and the security posture computed from pg_catalog.
 import * as React from "react";
 import type { DashboardFeed, DomainSnapshot, Level, VercelSnapshot } from "@/lib/admin/dashboard/types";
-import { ageOf, domainLevel, fmtDay, fmtInt, fmtWhen } from "@/lib/admin/dashboard/model";
+import { agoOf, domainLevel, fmtDay, fmtInt, fmtWhen } from "@/lib/admin/dashboard/model";
 import { Box, Dot, Fresh, Panel, SourcePill, Tile } from "./ui";
 
 const ROUTES: { path: string; kind: string; job?: string; note: string }[] = [
@@ -115,7 +115,7 @@ export function PerfPanel({ feed, now, stale, vercel, domain }: { feed: Dashboar
           sub="pooled connections in use right now" valueLevel={db.connections / db.max_connections > 0.8 ? "warn" : undefined} />
         <Tile label="Deployment" value={vercel ? vercel.state : "N/A"} valueLevel={vercel ? (vercel.state === "READY" ? "ok" : "crit") : undefined}
           href={vercel?.inspector_url ?? "https://vercel.com/dashboard"} external
-          sub={vercel ? `${vercel.sha?.slice(0, 7) ?? "—"} · ${ageOf(vercel.created_at, now)} ago` : "set VERCEL_TOKEN + VERCEL_PROJECT_ID"} />
+          sub={vercel ? `${vercel.sha?.slice(0, 7) ?? "—"} · ${agoOf(vercel.created_at, now)}` : "set VERCEL_TOKEN + VERCEL_PROJECT_ID"} />
         <Tile label="Job failures" value={runs ? fmtInt(runs.failed_range) : "—"} valueLevel={runs && runs.failed_range > 0 ? "crit" : runs ? "ok" : undefined}
           sub={runs ? `${fmtInt(runs.total)} runs logged in total` : "job_runs unavailable"} />
       </div>

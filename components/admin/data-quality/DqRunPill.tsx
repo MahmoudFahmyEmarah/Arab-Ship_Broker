@@ -1,21 +1,34 @@
 "use client";
 
 // Topbar pill: a data-quality run in progress survives navigation. Polls the
-// active run every few seconds (cheap count query) and links to its progress.
+// active run every few seconds WHILE one is active; with none, it checks once a
+// minute, and a hidden tab does not poll at all (each poll is a server call on
+// every admin page).
 import * as React from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { getActiveRunSummary } from "@/app/(admin)/admin/data-quality/pill-actions";
+
+const ACTIVE_MS = 6000;
+const IDLE_MS = 60000;
 
 export function DqRunPill() {
   const pathname = usePathname();
   const [run, setRun] = React.useState<Awaited<ReturnType<typeof getActiveRunSummary>>>(null);
   React.useEffect(() => {
     let alive = true;
-    const tick = async () => { try { const r = await getActiveRunSummary(); if (alive) setRun(r); } catch { /* pill is decorative */ } };
-    tick();
-    const id = setInterval(tick, 6000);
-    return () => { alive = false; clearInterval(id); };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const schedule = (active: boolean) => { if (alive) timer = setTimeout(tick, active ? ACTIVE_MS : IDLE_MS); };
+    const tick = async () => {
+      if (document.hidden) { schedule(false); return; }
+      let active = false;
+      try { const r = await getActiveRunSummary(); if (alive) setRun(r); active = !!r; } catch { /* pill is decorative */ }
+      schedule(active);
+    };
+    const onVisible = () => { if (!document.hidden) { clearTimeout(timer); void tick(); } };
+    document.addEventListener("visibilitychange", onVisible);
+    void tick();
+    return () => { alive = false; clearTimeout(timer); document.removeEventListener("visibilitychange", onVisible); };
   }, [pathname]);
   if (!run) return null;
   if (pathname?.startsWith("/admin/data-quality") && new URLSearchParams(typeof window !== "undefined" ? window.location.search : "").get("tab") === "progress") return null;

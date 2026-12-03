@@ -14,6 +14,8 @@ export const dynamic = "force-dynamic";
 // One page, as the design draws it (Portal standalone 7 · PageBunker): sponsor list → current prices → update
 // history, with "+ Add sponsor" in the head. The approval queue, scheduled prices, the price form (each row's
 // Edit), sponsor access (each card's "Manage access") and the add form follow on the same page.
+export const metadata = { title: "Bunker ticker · Admin" };
+
 export default async function AdminBunkerPage({
   searchParams,
 }: {

@@ -21,6 +21,8 @@ const STATUS_TABS: { id: StatusFilter; label: string }[] = [
 ];
 const REVIEW_TABS: ReviewFilter[] = ["ALL", "PENDING", "APPROVED", "REJECTED", "FLAGGED"];
 
+export const metadata = { title: "Cargo listings · Admin" };
+
 export default async function AdminCargoPage({
   searchParams,
 }: {

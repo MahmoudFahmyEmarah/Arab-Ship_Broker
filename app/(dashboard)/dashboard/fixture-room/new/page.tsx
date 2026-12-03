@@ -6,7 +6,7 @@ import { FixtureLocked } from "@/components/fixture-room/FixtureLocked";
 import { loadMatchBuilder } from "../actions";
 import "@/components/fixture-room/fixture-room.css";
 
-export const metadata = { title: "Start a fixture Arab ShipBroker" };
+export const metadata = { title: "Start a fixture · Arab ShipBroker" };
 export const dynamic = "force-dynamic";
 
 // The match builder: pick one own side, then a ranked counterpart from the

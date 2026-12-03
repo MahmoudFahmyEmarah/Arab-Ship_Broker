@@ -206,6 +206,14 @@ export function FixtureRoomClient({ initial, viewerId }: { initial: FixtureRoomV
         const v = await refetch().catch(() => null);
         setAnnounce(`Done. Room is at version ${outcome.result.version}.`);
         if (name === "fix" && v?.room.status === "fixed") toast.success("Clean fixed");
+        // the fixture is recorded: once the second side confirms, publish recap v1 at once so the room, the "View recap"
+        // link and the room.fixed notification all land on a real record (later versions stay a deliberate act)
+        if (name === "fix" && v && v.room.status !== "negotiating" && v.recaps.length === 0 && v.viewer.capabilities.canPublishRecap) {
+          const pub = await runGesture(keys, `autorecap:${roomId}`, (idempotencyKey) =>
+            publishFixtureRecapAction({ roomId, expectedVersion: v.room.version, idempotencyKey }));
+          if (pub.kind === "ok") { await refetch().catch(() => null); toast.success("Recap v1 published"); }
+          else toast.error("The fixture is recorded, but its recap could not be published. Use Publish recap in the room.");
+        }
         return true;
       }
       if (outcome.kind === "refused") {
@@ -314,8 +322,11 @@ export function FixtureRoomClient({ initial, viewerId }: { initial: FixtureRoomV
   });
   // the estimator's frozen hand-off contract (C2O-007): ids, ports and quantity; the vessel
   // name only once the owner has disclosed it; the estimator re-resolves every value
-  const pdaParams = new URLSearchParams({ from: "fixture", ref: room.ref, cargoId: room.cargoListingId });
-  if (room.vesselId) pdaParams.set("vesselId", room.vesselId);
+  // the estimator only accepts the viewer's OWN records, and each side owns one of the two: pass just that id,
+  // so the other side's record does not come back as "not available to this account". Ports and quantity ride along.
+  const pdaParams = new URLSearchParams({ from: "fixture", ref: room.ref });
+  if (viewer.side !== "vessel") pdaParams.set("cargoId", room.cargoListingId);
+  if (viewer.side !== "cargo" && room.vesselId) pdaParams.set("vesselId", room.vesselId);
   if (!snapshot.vesselIdentityMasked && vessel.vessel_name) pdaParams.set("vessel", String(vessel.vessel_name));
   if (cargo.load_port_locode) pdaParams.set("load", String(cargo.load_port_locode));
   if (cargo.disch_port_locode) pdaParams.set("disch", String(cargo.disch_port_locode));

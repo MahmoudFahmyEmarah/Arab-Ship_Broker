@@ -17,7 +17,7 @@ import { TrendChart, RegimeDonut, SizeBandColumns, LanesTable } from "@/componen
 export const dynamic = "force-dynamic";
 
 export const metadata = {
-  title: "Market Insights Arab ShipBroker",
+  title: "Market Insights · Arab ShipBroker",
   description:
     "Weekly regional dry bulk & break-bulk activity intelligence (AG / R.Sea / E.Med / B.Sea / A.Sea, sub-66K). Aggregated data only.",
 };

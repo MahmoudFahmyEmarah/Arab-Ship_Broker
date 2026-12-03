@@ -5,6 +5,8 @@ import "@/components/ledger/ledger.css";
 
 // Broker Ledger — Post Cargo (Concept 4). Replaces /dashboard/cargo/create;
 // the legacy page stays reachable until sign-off.
+export const metadata = { title: "Post Cargo · Arab ShipBroker" };
+
 export default function PostCargoLedgerPage() {
   return (
     <ProfileGuard requires="cargo">

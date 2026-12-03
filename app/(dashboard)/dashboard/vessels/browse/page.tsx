@@ -2,6 +2,8 @@
 import { TonnageMarketBoard } from "@/components/portal/market-boards";
 import { loadVesselViews, loadCargoViews, loadPortCoords } from "@/lib/portal/data";
 
+export const metadata = { title: "Tonnage Market · Arab ShipBroker" };
+
 export default async function TonnageMarketPage({
   searchParams,
 }: {

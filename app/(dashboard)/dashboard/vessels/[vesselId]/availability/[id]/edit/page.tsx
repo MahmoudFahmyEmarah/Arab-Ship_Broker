@@ -6,6 +6,8 @@ import { AvailabilityForm } from "@/components/vessels/AvailabilityForm";
 import { VesselAvailabilityRow, VesselRow } from "@/lib/schemas/vessel";
 import { canManageMarketListing } from "@/sdk/app/market";
 
+export const metadata = { title: "Edit position · Arab ShipBroker" };
+
 export default async function EditAvailabilityPage({
   params,
 }: {

@@ -6,6 +6,8 @@ import { PlatformSettings } from "@/components/admin/settings/PlatformSettings";
 
 export const dynamic = "force-dynamic";
 
+export const metadata = { title: "Platform settings · Admin" };
+
 export default async function AdminSettingsPage() {
   const admin = await requireAdmin({ section: "settings" });
   const canEdit = canAccess("settings", admin.tier, admin.perms) === "edit";

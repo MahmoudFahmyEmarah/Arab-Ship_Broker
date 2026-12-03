@@ -4,6 +4,8 @@ import { GroupMailClient } from "@/components/admin/group-mail/GroupMailClient";
 
 export const dynamic = "force-dynamic";
 
+export const metadata = { title: "Group Mail · Admin" };
+
 export default async function GroupMailPage() {
   await requireAdmin({ section: "groupmail" });
   return (

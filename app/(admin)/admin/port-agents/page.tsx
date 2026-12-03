@@ -11,6 +11,8 @@ import { recordAgencyQuote, setPortAgent, upsertAgency } from "./actions";
 
 export const dynamic = "force-dynamic";
 
+export const metadata = { title: "Port agents · Admin" };
+
 export default async function PortAgentsPage({ searchParams }: { searchParams: Promise<{ message?: string; error?: string }> }) {
   const actor = await requireAdmin({ section: "portagents" });
   const db = getSupabaseAdminClient();

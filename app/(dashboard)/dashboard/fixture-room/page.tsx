@@ -6,7 +6,7 @@ import { FixtureLocked } from "@/components/fixture-room/FixtureLocked";
 import { loadFixtureRooms } from "./actions";
 import "@/components/fixture-room/fixture-room.css";
 
-export const metadata = { title: "Fixture Room Arab ShipBroker" };
+export const metadata = { title: "Fixture Room · Arab ShipBroker" };
 export const dynamic = "force-dynamic";
 
 // The inbox: every room the signed-in member is a party to (admins see all,

@@ -199,6 +199,8 @@ function Section({
   );
 }
 
+export const metadata = { title: "Port · Arab ShipBroker" };
+
 export default async function PortActivityPage({
   params,
 }: {

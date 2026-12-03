@@ -7,7 +7,7 @@
 import * as React from "react";
 import Link from "next/link";
 import type { DashboardFeed, RangeKey } from "@/lib/admin/dashboard/types";
-import { RANGE_LABEL, ageOf, fmtBucket, fmtInt, pct, zoneColor } from "@/lib/admin/dashboard/model";
+import { RANGE_LABEL, oldOf, fmtBucket, fmtInt, pct, zoneColor } from "@/lib/admin/dashboard/model";
 import { Box, Fresh, Mix, Panel, Tile } from "./ui";
 
 const W = 600, H = 150;
@@ -59,7 +59,7 @@ export function MarketPulse({ feed, range, now, stale, freshText }: { feed: Dash
         <Tile label="Open vessels" value={fmtInt(m.vessel_open)} spark={vesselS} href="/admin/vessel-availability"
           delta={`+${fmtInt(m.vessel_in_range)} posted`} deltaLevel="ok" sub={`${fmtInt(feed.ingest.blank_positions)} blank positions`} />
         <Tile label="Matches" value={fmtInt(feed.matches.n)} href="/admin/stats"
-          delta={`${fmtInt(feed.matches.cargo_matched)} cargoes matched`} sub={`cache ${ageOf(feed.matches.computed_at, now)} old`} />
+          delta={`${fmtInt(feed.matches.cargo_matched)} cargoes matched`} sub={`cache ${oldOf(feed.matches.computed_at, now)}`} />
         <Tile label="No match" value={fmtInt(noMatch)} href="/admin/cargo"
           delta={`${pct(noMatch, m.cargo_live)}% of live`} deltaLevel={pct(noMatch, m.cargo_live) > 50 ? "warn" : "ok"} sub="live cargo without a vessel" />
       </div>

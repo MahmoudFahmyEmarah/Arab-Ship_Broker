@@ -14,6 +14,8 @@ const ZONE_TABS = [
   "A.SEA", "WCAF", "ECAF", "NCONT", "CARIB", "F.EAST", "ECI",
 ] as const;
 
+export const metadata = { title: "Ports · Admin" };
+
 export default async function AdminPortsPage({
   searchParams,
 }: {

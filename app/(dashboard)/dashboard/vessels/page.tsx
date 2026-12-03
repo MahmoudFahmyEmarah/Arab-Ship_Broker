@@ -3,6 +3,8 @@
 import { MyVesselsFleetBoard } from "@/components/portal/MyVesselsFleetBoard";
 import { loadVesselViews, loadPortCoords } from "@/lib/portal/data";
 
+export const metadata = { title: "My Vessels · Arab ShipBroker" };
+
 export default async function MyVesselsPage() {
   const { views, source } = await loadVesselViews({ mine: true });
   const portCoords = await loadPortCoords(views.map((v) => v.openPortLocode).filter((x): x is string => !!x));

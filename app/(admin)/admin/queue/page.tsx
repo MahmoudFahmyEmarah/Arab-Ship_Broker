@@ -36,6 +36,8 @@ const TABS: { value: TypeFilter; label: string }[] = [
 // · Reject. "All submissions" stays the landing tab (the rail's Review badge counts both types). Every decision is
 // still taken on the submission's own page (its checks and the listing in full are there); the row buttons open it
 // with that decision ready.
+export const metadata = { title: "Review queue · Admin" };
+
 export default async function AdminQueuePage({
   searchParams,
 }: {

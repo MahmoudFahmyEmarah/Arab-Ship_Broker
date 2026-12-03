@@ -6,6 +6,8 @@ import { listRiskAreas } from "./actions";
 
 export const dynamic = "force-dynamic";
 
+export const metadata = { title: "Risk areas · Admin" };
+
 export default async function RiskAreasPage() {
   const admin = await requireAdmin({ section: "risk" });
   const canEdit = canAccess("risk", admin.tier, admin.perms) === "edit";

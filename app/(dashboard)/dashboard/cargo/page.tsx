@@ -2,6 +2,8 @@
 import { CargoMarketBoard } from "@/components/portal/market-boards";
 import { loadCargoViews, loadVesselViews, loadPortCoords } from "@/lib/portal/data";
 
+export const metadata = { title: "Cargo Market · Arab ShipBroker" };
+
 export default async function CargoMarketPage({
   searchParams,
 }: {

@@ -9,6 +9,8 @@ import type { BillingCustomer, Invoice, InvoiceLine, Payment } from "@/lib/billi
 
 export const dynamic = "force-dynamic";
 
+export const metadata = { title: "Invoice · Arab ShipBroker" };
+
 export default async function MemberInvoicePage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const sb = await getSupabaseServerClient();
