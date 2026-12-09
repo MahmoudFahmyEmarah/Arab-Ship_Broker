@@ -33,6 +33,7 @@ export type JobName =
   | "groupmail-dispatch"
   | "fixture-notifications"
   | "email-sync"
+  | "email-sync-wake"
   | "whatsapp-webhook"
   | "whatsapp-sweep"
   | "bunker-ingest"
@@ -59,6 +60,23 @@ export async function startJobRun(
     return (data as { id: number } | null)?.id ?? null;
   } catch {
     return null;
+  }
+}
+
+/**
+ * One finished row saying a scheduled wake happened and did nothing (schedule off, inbox disabled, not due,
+ * unauthorized). Kept apart from the "email-sync" job so it never counts as a sync run or a successful one.
+ * At most one per 10 minutes, so a hammered endpoint cannot flood the table. Never throws.
+ */
+export async function noteJobWake(sb: SupabaseClient, job: JobName, reason: string, meta: Record<string, unknown> = {}): Promise<void> {
+  try {
+    const since = new Date(Date.now() - 10 * 60_000).toISOString();
+    const { data } = await sb.from("job_runs").select("id").eq("job", job).gte("started_at", since).limit(1);
+    if (data && data.length > 0) return;
+    const now = new Date().toISOString();
+    await sb.from("job_runs").insert({ job, trigger: "cron", status: "succeeded", started_at: now, finished_at: now, rows: 0, meta: { skipped: reason, ...meta } });
+  } catch {
+    // the log must never fail the wake
   }
 }
 

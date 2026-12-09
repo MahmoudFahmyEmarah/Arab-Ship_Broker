@@ -652,7 +652,7 @@ export interface JobRunView {
 }
 export interface IntakeHealth {
   /** mailReadUpTo is the checkpoint (newest mail read); lastSuccessAt is when a run last succeeded (job_runs) */
-  inbox: { enabled: boolean; scheduleEnabled: boolean; scheduleLabel: string; nextRunAt: string | null; mailReadUpTo: string | null; lastSuccessAt: string | null } | null;
+  inbox: { enabled: boolean; scheduleEnabled: boolean; scheduleLabel: string; nextRunAt: string | null; mailReadUpTo: string | null; lastSuccessAt: string | null; lastWake: { at: string; reason: string } | null } | null;
   llm: LlmCredentialMeta | null;
   budget: AiBudget;
   whatsapp: WhatsappRuntimeView;
@@ -663,7 +663,7 @@ export async function getIntakeHealth(): Promise<Result<IntakeHealth>> {
   try {
     const c = await admin();
     const since = new Date(Date.now() - 7 * 86_400_000).toISOString();
-    const [cfg, mark, runs, keys, rt, budget, failed, recent] = await Promise.all([
+    const [cfg, mark, runs, keys, rt, budget, failed, recent, wake] = await Promise.all([
       c.from("email_ingest_config").select("is_enabled, schedule_enabled, schedule_kind, schedule_hour_utc, schedule_interval_days, schedule_weekday, schedule_tz, next_run_at").maybeSingle(),
       getWatermark(c, "email"),
       getEmailRunTimes(c),
@@ -675,6 +675,8 @@ export async function getIntakeHealth(): Promise<Result<IntakeHealth>> {
         .order("started_at", { ascending: false }).limit(50),
       c.from("job_runs").select("id, job, status, started_at, finished_at, rows, error, trigger")
         .in("job", ["email-sync", "whatsapp-webhook", "whatsapp-sweep"]).order("started_at", { ascending: false }).limit(8),
+      // the newest scheduled wake that did nothing, with why (no row at all = the platform never called the endpoint)
+      c.from("job_runs").select("started_at, meta").eq("job", "email-sync-wake").order("started_at", { ascending: false }).limit(1).maybeSingle(),
     ]);
     const seen = rt.data?.worker_seen ? new Date(rt.data.worker_seen).getTime() : 0;
     const alive = Date.now() - seen < 90_000;
@@ -684,7 +686,7 @@ export async function getIntakeHealth(): Promise<Result<IntakeHealth>> {
     return {
       success: true,
       data: {
-        inbox: e ? { enabled: !!e.is_enabled, scheduleEnabled: spec.enabled, scheduleLabel: describeSchedule(spec), nextRunAt: e.next_run_at ?? null, mailReadUpTo: mark?.toISOString() ?? null, lastSuccessAt: runs.lastSuccessAt } : null,
+        inbox: e ? { enabled: !!e.is_enabled, scheduleEnabled: spec.enabled, scheduleLabel: describeSchedule(spec), nextRunAt: e.next_run_at ?? null, mailReadUpTo: mark?.toISOString() ?? null, lastSuccessAt: runs.lastSuccessAt, lastWake: wake.data ? { at: String(wake.data.started_at), reason: String((wake.data.meta as { skipped?: string } | null)?.skipped ?? "skipped") } : null } : null,
         llm: (keys.data as LlmCredentialMeta | null) ?? null,
         budget,
         whatsapp: {
