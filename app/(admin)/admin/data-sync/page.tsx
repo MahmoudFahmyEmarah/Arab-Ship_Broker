@@ -6,6 +6,8 @@ import { SHEET_SPECS } from "@/lib/sync/sheets";
 
 export const dynamic = "force-dynamic";
 
+export const metadata = { title: "Data Sync · Admin" };
+
 export default async function DataSyncPage() {
   await requireAdmin({ section: "datasync" });
   const supabase = await getAdminSupabaseClient();

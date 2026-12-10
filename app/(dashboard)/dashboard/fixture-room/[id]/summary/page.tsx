@@ -5,7 +5,7 @@ import { isFixtureError } from "@/lib/fixture-room/errors";
 import { loadFixtureRoom } from "../../actions";
 import "@/components/fixture-room/fixture-room.css";
 
-export const metadata = { title: "Negotiation summary Arab ShipBroker" };
+export const metadata = { title: "Negotiation summary · Arab ShipBroker" };
 export const dynamic = "force-dynamic";
 
 // The Negotiation Summary: every round so far, from the requester's own masked

@@ -42,6 +42,8 @@ function fmt(iso: string | null) {
   });
 }
 
+export const metadata = { title: "Vessel · Admin" };
+
 export default async function AdminVesselDetailPage({
   params,
 }: {

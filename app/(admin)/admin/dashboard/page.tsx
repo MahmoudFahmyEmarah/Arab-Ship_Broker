@@ -29,6 +29,8 @@ export const dynamic = "force-dynamic";
 
 const TASK_SECTIONS = ["review", "vesselavail", "datasync", "messages", "cargo", "ports", "vessels", "orgmembers"];
 
+export const metadata = { title: "Dashboard · Admin" };
+
 export default async function AdminDashboardPage({
   searchParams,
 }: {

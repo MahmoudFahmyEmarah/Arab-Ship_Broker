@@ -1,30 +1,74 @@
 "use client";
 
-// My Alerts — standing match-alert triggers + recent notifications. On-brand
-// port of the design's alerts surface (asb/alerts.jsx), tokens-styled.
+// My Alerts — the member's real notifications, from the same notification module the bell reads
+// (list_my_notifications / mark_notifications_read). Standing alert triggers are not built yet, so the page
+// does not pretend they exist; it shows what the platform actually sent.
 import * as React from "react";
-import { IconBell, IconPlus } from "./icons";
+import Link from "next/link";
+import { getSupabaseBrowserClient } from "@/lib/supabase/browser";
+import { IconBell } from "./icons";
+import { safeNotificationHref } from "./NotificationBell";
 
-interface Trigger {
+interface NotificationItem {
   id: string;
-  name: string;
-  criteria: string;
-  channel: string;
-  on: boolean;
-  matches: number;
+  kind: string;
+  importance: "urgent" | "normal" | "info";
+  title: string;
+  body: string;
+  href: string | null;
+  read_at: string | null;
+  is_expired: boolean;
+  created_at: string;
 }
 
-const SEED: Trigger[] = [
-  { id: "a1", name: "Grain ex Black Sea", criteria: "Cargo · B.SEA → R.SEA · Dry Bulk · ≤ 35k MT", channel: "Email · Immediate", on: true, matches: 4 },
-  { id: "a2", name: "Handysize open E.Med", criteria: "Vessel · E.MED · 10–35k DWT · Geared", channel: "Email · Daily", on: true, matches: 6 },
-  { id: "a3", name: "Phosphate to India", criteria: "Cargo · R.SEA → A.SEA · laycan ≤ 14d", channel: "In-app", on: false, matches: 2 },
-];
+const PAGE = 30;
+
+function whenLabel(value: string): string {
+  const d = new Date(value);
+  return Number.isNaN(d.getTime())
+    ? ""
+    : d.toLocaleString("en-GB", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
+}
 
 export function AlertsBoard() {
-  const [triggers, setTriggers] = React.useState(SEED);
-  const toggle = (id: string) => setTriggers((t) => t.map((x) => (x.id === id ? { ...x, on: !x.on } : x)));
-  const active = triggers.filter((t) => t.on).length;
-  const totalMatches = triggers.reduce((a, t) => a + (t.on ? t.matches : 0), 0);
+  const client = React.useMemo(() => getSupabaseBrowserClient(), []);
+  const [items, setItems] = React.useState<NotificationItem[]>([]);
+  const [loading, setLoading] = React.useState(true);
+  const [more, setMore] = React.useState(false);
+  const [failed, setFailed] = React.useState(false);
+
+  const load = React.useCallback(async (before?: NotificationItem) => {
+    setLoading(true);
+    const { data, error } = await client.rpc("list_my_notifications", {
+      p_limit: PAGE,
+      p_before: before ? before.created_at : null,
+      p_before_id: before ? before.id : null,
+    });
+    setLoading(false);
+    if (error) { setFailed(true); return; }
+    setFailed(false);
+    const rows = (data ?? []) as NotificationItem[];
+    setItems((cur) => (before ? [...cur, ...rows] : rows));
+    setMore(rows.length === PAGE);
+  }, [client]);
+
+  React.useEffect(() => { void load(); }, [load]);
+
+  const markRead = async (ids: string[]) => {
+    if (!ids.length) return;
+    const { error } = await client.rpc("mark_notifications_read", { p_ids: ids });
+    if (error) return;
+    const at = new Date().toISOString();
+    setItems((cur) => cur.map((i) => (ids.includes(i.id) ? { ...i, read_at: i.read_at ?? at } : i)));
+  };
+  const markAll = async () => {
+    const { error } = await client.rpc("mark_all_my_notifications_read");
+    if (error) return;
+    const at = new Date().toISOString();
+    setItems((cur) => cur.map((i) => ({ ...i, read_at: i.read_at ?? at })));
+  };
+
+  const unread = items.filter((i) => !i.read_at).length;
 
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%" }}>
@@ -32,51 +76,53 @@ export function AlertsBoard() {
         <div className="row-sb">
           <div>
             <h1 className="page-title">My Alerts</h1>
-            <div className="eyebrow" style={{ marginTop: 2 }}>{active} active triggers · {totalMatches} live matches</div>
+            <div className="eyebrow" style={{ marginTop: 2 }}>{unread ? `${unread} unread` : "Up to date"}</div>
           </div>
-          <button className="asb-btn primary" disabled aria-disabled title="The alert builder ships with the notifications engine. Coming soon."
-            style={{ opacity: 0.55, cursor: "not-allowed" }}>
-            <IconPlus size={12} color="#fff" /> New alert <span style={{ fontSize: 9, fontWeight: 700, letterSpacing: "0.06em" }}>SOON</span>
-          </button>
+          <button className="asb-btn" type="button" disabled={!unread} onClick={() => void markAll()}>Mark all read</button>
         </div>
       </div>
 
       <div style={{ flex: 1, overflow: "auto", padding: 16 }}>
-        <div className="eyebrow" style={{ marginBottom: 8 }}>Standing alert triggers</div>
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(360px, 1fr))", gap: 10 }}>
-          {triggers.map((t) => (
-            <div key={t.id} className="asb-card" style={{ cursor: "default" }}>
-              <div className="row-sb" style={{ marginBottom: 6 }}>
-                <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 13, fontWeight: 500, color: "var(--asb-navy)" }}>
-                  <IconBell size={14} color="var(--asb-blue)" /> {t.name}
-                </span>
-                <span className={`toggle ${t.on ? "is-on" : ""}`} onClick={() => toggle(t.id)} style={{ cursor: "pointer" }} />
-              </div>
-              <div style={{ fontSize: 11, color: "var(--asb-gray-700)", marginBottom: 6 }}>{t.criteria}</div>
-              <div className="row-sb" style={{ paddingTop: 6, borderTop: "var(--bd)" }}>
-                <span style={{ fontSize: 10, color: "var(--asb-gray-500)" }}>{t.channel}</span>
-                <span className={`asb-badge ${t.on ? "blue" : "neutral"}`}>{t.on ? `${t.matches} matches` : "Paused"}</span>
-              </div>
-            </div>
-          ))}
-        </div>
-
-        <div className="eyebrow" style={{ margin: "18px 0 8px" }}>Recent match notifications</div>
+        <div className="eyebrow" style={{ marginBottom: 8 }}>Notifications</div>
         <div className="asb-panel">
-          <div className="panel-body" style={{ padding: 0 }}>
-            {[
-              ["Wheat (Bulk) · CK-001 → MV TRADE WINDS", "E.MED → R.SEA · Voyage estimate not calculated", "2h ago"],
-              ["Phosphate Rock · CK-003 → MV SEA NAVIGATOR", "R.SEA → A.SEA · Voyage estimate not calculated", "5h ago"],
-              ["Handysize open · MV BALTIC STAR", "Constanta · 35k DWT", "Yesterday"],
-            ].map(([title, sub, when]) => (
-              <div key={title} className="dash-row" style={{ paddingRight: 90 }}>
-                <div className="dash-row__r1"><span className="dash-row__name">{title}</span></div>
-                <div className="dash-row__r3"><span>{sub}</span></div>
-                <span className="dash-row__badge" style={{ background: "transparent", color: "var(--asb-gray-500)", minWidth: 0 }}>{when}</span>
-              </div>
-            ))}
+          <div className="panel-body" style={{ padding: 0 }} aria-live="polite">
+            {loading && !items.length && <p style={{ padding: 16, fontSize: 12 }}>Loading notifications…</p>}
+            {failed && <p style={{ padding: 16, fontSize: 12 }}>Notifications are temporarily unavailable.</p>}
+            {!loading && !failed && !items.length && <p style={{ padding: 16, fontSize: 12 }}>No notifications yet.</p>}
+            {items.map((item) => {
+              const href = safeNotificationHref(item.href);
+              const body = (
+                <>
+                  <div className="dash-row__r1">
+                    <IconBell size={13} color={item.importance === "urgent" ? "var(--asb-red)" : "var(--asb-blue)"} />
+                    <span className="dash-row__name" style={{ fontWeight: item.read_at ? 400 : 600 }}>
+                      <span className="sr-only">{item.read_at ? "Read: " : "Unread: "}</span>{item.title}
+                    </span>
+                  </div>
+                  <div className="dash-row__r3"><span>{item.body}</span></div>
+                  <span className="dash-row__badge" style={{ background: "transparent", color: "var(--asb-gray-500)", minWidth: 0 }}>
+                    {whenLabel(item.created_at)}{item.is_expired ? " · expired" : ""}
+                  </span>
+                </>
+              );
+              return href ? (
+                <Link key={item.id} href={href} className="dash-row" style={{ paddingRight: 110 }} onClick={() => void markRead([item.id])}>{body}</Link>
+              ) : (
+                <div key={item.id} className="dash-row" style={{ paddingRight: 110 }} onClick={() => void markRead([item.id])}>{body}</div>
+              );
+            })}
           </div>
         </div>
+        {more && (
+          <div style={{ marginTop: 10 }}>
+            <button className="asb-btn" type="button" disabled={loading} onClick={() => void load(items[items.length - 1])}>
+              {loading ? "Loading…" : "Show older"}
+            </button>
+          </div>
+        )}
+        <p style={{ marginTop: 14, fontSize: 11, color: "var(--asb-gray-500)" }}>
+          Standing match-alert triggers are not available yet.
+        </p>
       </div>
     </div>
   );

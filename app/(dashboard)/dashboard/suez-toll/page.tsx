@@ -9,7 +9,7 @@ import { getSuezTariffContext } from "@/sdk/app/suez";
 import type { SuezTariffContextResult } from "@/lib/suez/types";
 import { suezOptionFromAdminRow, suezOptionFromView, type AdminVesselRow, type SuezVesselOption } from "@/lib/suez/vessel-options";
 
-export const metadata = { title: "Suez Canal Transit Cost Arab ShipBroker" };
+export const metadata = { title: "Suez Canal Transit Cost · Arab ShipBroker" };
 export const dynamic = "force-dynamic";
 
 // Admins pick from every current position with its hull facts. The vessel

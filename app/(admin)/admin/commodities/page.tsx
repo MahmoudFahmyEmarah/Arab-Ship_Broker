@@ -7,6 +7,8 @@ import type { AdminCommodityRow } from "@/lib/admin/types";
 
 // Admin → Commodities — the classification rules editor (owner rulings, 25 Nov 2026). The page reads the
 // catalogue on the service role after the admin gate; every change goes through rules-actions.ts.
+export const metadata = { title: "Commodities · Admin" };
+
 export default async function AdminCommoditiesPage() {
   const admin = await requireAdmin({ section: "commodities" });
   const supabase = getSupabaseAdminClient();

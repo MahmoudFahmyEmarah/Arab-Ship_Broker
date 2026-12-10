@@ -8,6 +8,8 @@ import { PrintButton } from "@/components/billing/PrintButton";
 
 export const dynamic = "force-dynamic";
 
+export const metadata = { title: "Invoice · Admin" };
+
 export default async function AdminInvoicePage({ params }: { params: Promise<{ id: string }> }) {
   await requireAdmin({ section: "billing" });
   const { id } = await params;

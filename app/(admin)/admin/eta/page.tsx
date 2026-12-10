@@ -6,7 +6,7 @@ import { EtaConsole } from "@/components/portal/EtaConsole";
 import type { Invoice } from "@/lib/billing/types";
 
 export const dynamic = "force-dynamic";
-export const metadata = { title: "ETA e-invoicing Admin" };
+export const metadata = { title: "ETA e-invoicing · Admin" };
 
 export default async function AdminEtaPage() {
   await requireAdmin({ section: "eta" });

@@ -65,6 +65,16 @@ export function ageOf(iso: string | null | undefined, now: Date): string {
   const d = Math.floor(ms / DAY), h = Math.floor((ms % DAY) / HOUR);
   return d < 7 && h > 0 ? `${d} d ${h} h` : `${d} d`;
 }
+/** "5 m ago"; "just now" and "never" stand alone (never "just now ago"). */
+export function agoOf(iso: string | null | undefined, now: Date): string {
+  const a = ageOf(iso, now);
+  return a === "just now" || a === "never" ? a : `${a} ago`;
+}
+/** "42 d old"; "just now" stands alone and a missing time reads "not yet run". */
+export function oldOf(iso: string | null | undefined, now: Date): string {
+  const a = ageOf(iso, now);
+  return a === "just now" ? a : a === "never" ? "not yet run" : `${a} old`;
+}
 export function ageMs(iso: string | null | undefined, now: Date): number {
   return iso ? now.getTime() - new Date(iso).getTime() : Number.POSITIVE_INFINITY;
 }
@@ -171,7 +181,7 @@ export function buildChips(feed: DashboardFeed, th: Thresholds, now: Date, verce
   if (vercel) {
     const level: Level = vercel.state === "READY" ? "ok" : vercel.state === "ERROR" || vercel.state === "CANCELED" ? "crit" : "warn";
     chips.push(chip("deploy", "Deployment", level, vercel.state,
-      `Production · ${ageOf(vercel.ready_at ?? vercel.created_at, now)} ago`, `${vercel.sha?.slice(0, 7) ?? "—"} · ${vercel.branch ?? "—"}`, {
+      `Production · ${agoOf(vercel.ready_at ?? vercel.created_at, now)}`, `${vercel.sha?.slice(0, 7) ?? "—"} · ${vercel.branch ?? "—"}`, {
         subtitle: "Vercel · production",
         current: `Latest deployment ${vercel.state} from commit ${vercel.sha?.slice(0, 7) ?? "—"}${vercel.branch ? ` (${vercel.branch})` : ""}${vercel.message ? `: "${vercel.message}"` : ""}.`,
         threshold: "Alert on ERROR or CANCELED state.",
@@ -196,9 +206,9 @@ export function buildChips(feed: DashboardFeed, th: Thresholds, now: Date, verce
   const cacheAge = ageMs(feed.matches.computed_at, now);
   const cacheLevel: Level = cacheAge > th.cache * HOUR ? "crit" : cacheAge > (th.cache - 12) * HOUR ? "warn" : "ok";
   chips.push(chip("cron1", "Cron · matches", cacheLevel, cacheLevel === "ok" ? "OK" : cacheLevel === "warn" ? "AGING" : "STALE",
-    `Refreshed ${fmtWhen(feed.matches.computed_at)} · ${fmtInt(feed.matches.n)} pairs`, `cache ${ageOf(feed.matches.computed_at, now)} old`, {
+    `Refreshed ${fmtWhen(feed.matches.computed_at)} · ${fmtInt(feed.matches.n)} pairs`, `cache ${oldOf(feed.matches.computed_at, now)}`, {
       subtitle: "Vercel cron · refresh-matches · daily 05:00 UTC",
-      current: `Match cache holds ${fmtInt(feed.matches.n)} cargo–vessel pairs covering ${fmtInt(feed.matches.cargo_matched)} cargoes, last computed ${fmtWhen(feed.matches.computed_at)} UTC (${ageOf(feed.matches.computed_at, now)} ago).`,
+      current: `Match cache holds ${fmtInt(feed.matches.n)} cargo–vessel pairs covering ${fmtInt(feed.matches.cargo_matched)} cargoes, last computed ${fmtWhen(feed.matches.computed_at)} UTC (${agoOf(feed.matches.computed_at, now)}).`,
       threshold: `Alert when the cache is older than ${th.cache} h.`,
       source: "max(matches.computed_at) · the cron writes no run log yet (proposed job_runs table)",
       fix: { label: "Run now", href: "/api/cron/refresh-matches", external: true },
@@ -217,7 +227,7 @@ export function buildChips(feed: DashboardFeed, th: Thresholds, now: Date, verce
       threshold: `Alert when the Monday run is missed by more than ${th.cron} h (no edition within 7 days + ${th.cron} h of the last).`,
       source: "market_insights_editions.published_at · market_insights_subscribers",
       fix: { label: "Run now", href: "/api/cron/market-insights", external: true },
-      secondary: { label: "Open Insights", href: "/insights" },
+      secondary: { label: "Open Insights", href: "/market-insights" },
       history: runsFor(feed, "market-insights").length ? runsFor(feed, "market-insights") : [hist("ok", fmtWhen(feed.insights.last_published_at), `${feed.insights.last_week ?? ""} published`)],
     }));
 
@@ -248,9 +258,9 @@ export function buildChips(feed: DashboardFeed, th: Thresholds, now: Date, verce
   const emailBatches = feed.ingest.batches.filter((b) => b.source === "email").slice(0, 4);
   chips.push(chip("email", "Email ingest", emailLevel, emailLevel === "ok" ? "OK" : emailLevel === "warn" ? "AGING" : emailLevel === "crit" ? "STALE" : "OFF",
     lastEmailRun?.status === "failed" ? `Last run failed · ${fmtWhen(lastEmailRun.started_at)}` : `Last sync ${fmtWhen(feed.email.last_sync_at)}`,
-    `${feed.email.enabled === false ? "disabled" : "IMAP on"} · ${ageOf(feed.email.last_sync_at, now)} ago${emailFailed ? ` · ${emailFailed} failed` : ""}`, {
+    `${feed.email.enabled === false ? "disabled" : "IMAP on"} · ${agoOf(feed.email.last_sync_at, now)}${emailFailed ? ` · ${emailFailed} failed` : ""}`, {
       subtitle: "Email sync · IMAP · circ@ inbox",
-      current: `Last successful sync ${fmtWhen(feed.email.last_sync_at)} UTC (${ageOf(feed.email.last_sync_at, now)} ago). Last batch ${fmtWhen(feed.email.last_batch_at)} is ${feed.email.last_batch_status ?? "—"}. Workbook upload last ${fmtWhen(feed.upload.last_sync_at)}.`,
+      current: `Last successful sync ${fmtWhen(feed.email.last_sync_at)} UTC (${agoOf(feed.email.last_sync_at, now)}). Last batch ${fmtWhen(feed.email.last_batch_at)} is ${feed.email.last_batch_status ?? "—"}. Workbook upload last ${fmtWhen(feed.upload.last_sync_at)}.`,
       threshold: `Warn when the last sync is older than ${th.email} h; critical past ${th.email * 3} h or when the last run failed (IMAP/LLM errors land in job_runs).`,
       source: "sync_source_state.last_sync_at (email) · sync_batch · job_runs (email-sync)",
       fix: { label: "Data Sync", href: "/admin/data-sync" },
@@ -366,12 +376,12 @@ export function buildTasks(feed: DashboardFeed, th: Thresholds, now: Date): Task
   add({ id: "expiring", section: "cargo", what: "Listings with laycan ending within 3 days", n: t.expiring_3d,
     age: `first on ${fmtDay(t.first_expiry)}`, level: "info", action: { label: "Extend", href: "/admin/cargo" } });
   add({ id: "unverified", section: "ports", what: "Unverified ports", n: t.ports_unverified,
-    age: `oldest ${ageOf(t.ports_unverified_oldest, now)}`, level: "info", action: { label: "Verify", href: "/admin/ports?filter=unverified" } });
+    age: `oldest ${ageOf(t.ports_unverified_oldest, now)}`, level: "info", action: { label: "Verify", href: "/admin/ports?unverified=1" } });
   add({ id: "risk", section: "vessels", what: "High-risk or sanctioned vessels touched this week", n: t.high_risk_7d,
     age: `${fmtInt(t.sanctioned)} sanctioned · ${fmtInt(t.high_risk)} high-risk in register`, level: "crit",
     action: { label: "Inspect", href: "/admin/vessels?risk=HIGH" } });
   add({ id: "members", section: "orgmembers", what: "Company membership requests", n: us.membership_pending,
-    age: `${ageOf(us.membership_oldest, now)} ago`, level: "info", action: { label: "Approve", href: "/admin/org-members" } });
+    age: `${agoOf(us.membership_oldest, now)}`, level: "info", action: { label: "Approve", href: "/admin/org-members" } });
   add({ id: "flags", section: "vessels", what: "Vessels with an unknown flag", n: ing.flag_issues,
     age: "not in the flag-state registry", level: "info", action: { label: "Fix flags", href: "/admin/vessels" } });
 
@@ -391,7 +401,7 @@ export function buildAlerts(chips: HealthChip[], feed: DashboardFeed, now: Date)
     out.push({ id: "subs", level: "info", title: "Market Insights has 0 subscribers", detail: `${fmtInt(feed.insights.editions)} editions published to nobody`, when: feed.insights.last_week ?? "", chipId: "cron2", href: null });
   }
   if (ageMs(feed.upload.last_sync_at, now) > 14 * DAY) {
-    out.push({ id: "upload", level: "info", title: `Workbook sync ${ageOf(feed.upload.last_sync_at, now)} old`, detail: `last upload ${fmtWhen(feed.upload.last_sync_at)}`, when: ageOf(feed.upload.last_sync_at, now), chipId: "email", href: "/admin/data-sync" });
+    out.push({ id: "upload", level: "info", title: `Workbook sync ${oldOf(feed.upload.last_sync_at, now)}`, detail: `last upload ${fmtWhen(feed.upload.last_sync_at)}`, when: ageOf(feed.upload.last_sync_at, now), chipId: "email", href: "/admin/data-sync" });
   }
   if (feed.ingest.draft_batches > 0) {
     out.push({ id: "drafts", level: "info", title: `${feed.ingest.draft_batches} sync batch${feed.ingest.draft_batches === 1 ? "" : "es"} in draft`, detail: "staged rows never committed or discarded", when: ageOf(feed.ingest.draft_oldest, now), chipId: null, href: "/admin/data-sync" });

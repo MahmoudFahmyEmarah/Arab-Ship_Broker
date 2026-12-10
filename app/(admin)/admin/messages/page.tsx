@@ -11,6 +11,8 @@ import { MarkAllReadButton, MessageRow } from "@/components/admin/messages/Messa
 import type { AdminMessageRow } from "@/lib/admin/types";
 import { cn } from "@/lib/utils";
 
+export const metadata = { title: "Messages · Admin" };
+
 export default async function AdminMessagesPage({
   searchParams,
 }: {

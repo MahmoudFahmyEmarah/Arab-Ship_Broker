@@ -15,6 +15,8 @@ const TIER_TABS: { label: string; value: TrustTier | "ALL" }[] = [
   { label: "FLAGGED", value: "FLAGGED" },
 ];
 
+export const metadata = { title: "All users · Admin" };
+
 export default async function AdminUsersPage({
   searchParams,
 }: {

@@ -126,6 +126,8 @@ function DetailCell({
 }
 
 
+export const metadata = { title: "Review item · Admin" };
+
 export default async function QueueItemPage({
   params,
   searchParams,

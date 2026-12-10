@@ -29,6 +29,8 @@ interface PageProps {
   params: Promise<{ vesselId: string; id: string }>;
 }
 
+export const metadata = { title: "Vessel position · Arab ShipBroker" };
+
 export default async function AvailabilityDetailPage({ params }: PageProps) {
   const { vesselId, id } = await params;
   const cookieStore = await cookies();

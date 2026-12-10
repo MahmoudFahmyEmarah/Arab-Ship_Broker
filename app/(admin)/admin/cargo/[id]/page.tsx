@@ -59,6 +59,8 @@ type ReviewQueueHistoryItem = {
   reviewed_at: string | null;
 };
 
+export const metadata = { title: "Cargo listing · Admin" };
+
 export default async function AdminCargoDetailPage({
   params,
 }: {

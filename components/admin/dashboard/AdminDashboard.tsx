@@ -12,9 +12,9 @@ import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import type { DashboardFeed, DomainSnapshot, HealthChip, RangeKey, Thresholds, VercelSnapshot } from "@/lib/admin/dashboard/types";
 import {
-  RANGE_KEYS, RANGE_LABEL, THRESHOLD_KEYS, THRESHOLD_META, ageOf, buildAlerts, buildChips, buildTasks, fmtClock, fmtClockCairo, fmtInt, normalizeThresholds,
+  RANGE_KEYS, RANGE_LABEL, THRESHOLD_KEYS, THRESHOLD_META, agoOf, buildAlerts, buildChips, buildTasks, fmtClock, fmtClockCairo, fmtInt, normalizeThresholds,
 } from "@/lib/admin/dashboard/model";
-import { saveAlertThresholds } from "@/app/(admin)/admin/dashboard/actions";
+import { runDashboardJob, saveAlertThresholds } from "@/app/(admin)/admin/dashboard/actions";
 import { Dot, Panel, StatePill } from "./ui";
 import { MarketPulse } from "./MarketPulse";
 import { UsersPanel } from "./UsersPanel";
@@ -45,6 +45,7 @@ export function AdminDashboard({
   const [thOpen, setThOpen] = React.useState(false);
   const [th, setTh] = React.useState<Thresholds>(() => normalizeThresholds(feed?.thresholds));
   const [saving, startSave] = React.useTransition();
+  const [running, startRun] = React.useTransition();
 
   React.useEffect(() => { setTh(normalizeThresholds(feed?.thresholds)); }, [feed?.thresholds]);
 
@@ -61,7 +62,7 @@ export function AdminDashboard({
   }, [drawer]);
 
   const stale = !feed;
-  const freshText = feed ? `refreshed ${ageOf(feed.generated_at, new Date(loadedAt))} ago` : "no data";
+  const freshText = feed ? `refreshed ${agoOf(feed.generated_at, new Date(loadedAt))}` : "no data";
   const bad = chips.filter((c) => c.level === "crit").length;
   const warn = chips.filter((c) => c.level === "warn").length;
   const na = chips.filter((c) => c.level === "info").length;
@@ -233,7 +234,15 @@ export function AdminDashboard({
               {drawer.drawer.secondary && (drawer.drawer.secondary.external
                 ? <a href={drawer.drawer.secondary.href} target="_blank" rel="noreferrer" className="adb-btn">{drawer.drawer.secondary.label}</a>
                 : <Link href={drawer.drawer.secondary.href} className="adb-btn">{drawer.drawer.secondary.label}</Link>)}
-              {drawer.drawer.fix && (drawer.drawer.fix.external
+              {drawer.drawer.fix && drawer.drawer.fix.href.startsWith("/api/cron/")
+                ? <button type="button" className="adb-btn is-primary" disabled={running} onClick={() => {
+                    const job = drawer.drawer.fix!.href.replace("/api/cron/", "");
+                    startRun(async () => {
+                      const r = await runDashboardJob(job);
+                      if (r.success) { toast.success(r.message); router.refresh(); } else toast.error(r.message);
+                    });
+                  }}>{running ? "Running…" : drawer.drawer.fix.label}</button>
+                : drawer.drawer.fix && (drawer.drawer.fix.external
                 ? <a href={drawer.drawer.fix.href} target="_blank" rel="noreferrer" className="adb-btn is-primary">{drawer.drawer.fix.label}</a>
                 : <Link href={drawer.drawer.fix.href} className="adb-btn is-primary">{drawer.drawer.fix.label}</Link>)}
             </div>

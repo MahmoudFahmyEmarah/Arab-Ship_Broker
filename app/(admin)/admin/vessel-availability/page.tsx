@@ -22,6 +22,8 @@ type VesselRow = {
   is_sanctioned?: boolean | null;
 };
 
+export const metadata = { title: "Vessel availability · Admin" };
+
 export default async function AdminVesselAvailabilityPage({
   searchParams,
 }: {

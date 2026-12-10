@@ -29,6 +29,7 @@ import {
 import { StagedEditDrawer } from "./StagedEditDrawer";
 import { getSupabaseBrowserClient } from "@/lib/supabase/browser";
 import { exactPortMatch } from "@/lib/ports/port-search";
+import { PortSearchField } from "@/components/ports/PortSearchField";
 import { undoCommodityMapping } from "@/app/(admin)/admin/data-sync/review-actions";
 import { Badge, Btn, Seg, C, btn } from "./ui";
 import { Empty, Loading, ModalShell, StatusFilter, StatusPill, iconChip, listStyle, rowStyle, spin } from "./review-shared";
@@ -377,7 +378,7 @@ function VesselModal({ row, onClose, onDone }: { row: VesselQueueRow; onClose: (
     : "https://www.equasis.org/EquasisWeb/restricted/Search?fs=HomePage";
   const flagKnown = !flag || flagOptions.length === 0 || flagOptions.some((f) => f.name === flag);
   // Platform-standard port entry: suggest curated ports (name · locode)
-  const [portOptions, setPortOptions] = useState<{ name: string; locode: string }[]>([]);
+  const [portOptions, setPortOptions] = useState<{ name: string; locode: string; country: string | null }[]>([]);
   useEffect(() => {
     let c = false;
     (async () => {
@@ -385,13 +386,13 @@ function VesselModal({ row, onClose, onDone }: { row: VesselQueueRow; onClose: (
       // (ports are verified-readable for every signed-in user).
       const { data, error } = await getSupabaseBrowserClient()
         .from("ports")
-        .select("trade_name, locode")
+        .select("trade_name, locode, country")
         .eq("is_active", true)
         .order("trade_name")
         .limit(1000);
       if (c) return;
       if (error) { console.error("[manual-review] port options:", error.message); return; }
-      setPortOptions((data ?? []).map((p) => ({ name: p.trade_name as string, locode: p.locode as string })));
+      setPortOptions((data ?? []).map((p) => ({ name: p.trade_name as string, locode: p.locode as string, country: (p.country as string | null) ?? null })));
     })();
     return () => { c = true; };
   }, []);
@@ -531,18 +532,15 @@ function VesselModal({ row, onClose, onDone }: { row: VesselQueueRow; onClose: (
         </div>
         <div>
           <label style={lab}>Open port {row.open_country && <span style={{ color: C.ink3, fontWeight: 400 }}>({row.open_country})</span>}</label>
-          <input value={openPort} onChange={(e) => setOpenPort(e.target.value)}
-            // a typed LOCODE becomes the port's name, which is what the server resolves
-            onBlur={() => { const m = exactPortMatch(portOptions, openPort); if (m && m.name !== openPort.trim()) setOpenPort(m.name); }}
-            placeholder="Search: e.g. Mostaganem or DZMOS" style={field} list="dsq-ports" aria-describedby="dsq-open-port-status" />
-          <datalist id="dsq-ports">
-            {portOptions.map((p) => <option key={p.locode} value={p.name}>{p.locode}</option>)}
-          </datalist>
+          {/* registered ports only: pick from the list; the port's name is what the server resolves */}
+          <PortSearchField options={portOptions.map((p) => ({ locode: p.locode, name: p.name, country: p.country }))}
+            value={openPortMatch?.locode ?? null} ariaLabel="Open port" placeholder="Search a registered port: name, LOCODE or country"
+            onChange={(p) => setOpenPort(p ? p.name : "")} />
           {openPort.trim() && portOptions.length > 0 && (
             <div id="dsq-open-port-status" role="status" style={{ fontSize: 11, marginTop: 3, color: openPortMatch ? C.green : C.amber }}>
               {openPortMatch
                 ? `✓ ${openPortMatch.name} · ${openPortMatch.locode} — saved as this port`
-                : "Not an exact port name in the database. Pick one from the list; otherwise the server tries known aliases and, failing that, keeps the text and queues it for port review."}
+                : `The source text "${openPort.trim()}" is not a registered port. Search above and pick one; otherwise the server tries known aliases and, failing that, keeps the text and queues it for port review.`}
             </div>
           )}
         </div>

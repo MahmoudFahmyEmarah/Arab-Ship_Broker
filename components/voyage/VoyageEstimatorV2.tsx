@@ -55,6 +55,11 @@ const NO_ROUTE: RouteLegResult = { found: false, nm: null, ecaNm: null, chokepoi
 interface LegState { auto: BoundLegResult<RouteLegResult> | null; loading: boolean; loadingFor: LegLookupKey | null; manualFor: LegEndpoints | null; manualNm: string; manualEcaNm: string; manualReason: string; useManual: boolean }
 const emptyLeg = (): LegState => ({ auto: null, loading: false, loadingFor: null, manualFor: null, manualNm: "", manualEcaNm: "", manualReason: "", useManual: false });
 const usesCurrentManual = (l: LegState, from: string | null, to: string | null) => l.useManual && matchesLegEndpoints(l.manualFor, from, to);
+/** A manual figure counts only once its reason is given (the schema asks for 3 characters): until then it is treated as
+ *  not entered, so a half-typed figure leaves its part unavailable instead of turning the whole estimate INVALID. */
+const MANUAL_REASON_MIN = 3;
+const reasonGiven = (reason: string) => reason.trim().length >= MANUAL_REASON_MIN;
+const REASON_PENDING = "Not applied until a reason is given.";
 
 interface ProfileForm {
   speedLaden: string; speedBallast: string; hasScrubber: Tri; vesselClass: VesselClass | "";
@@ -150,7 +155,10 @@ export function VoyageEstimatorV2({ vessels, cargos, settings, settingsSource, s
   const ladenAuto = acceptedLegResult(laden.auto, laden.loading, laden.loadingFor, polCode, podCode, voyageDate);
   const measured = (l: LegState, a: RouteLegResult | null, from: string | null, to: string | null) => !usesCurrentManual(l, from, to) && !(l.loading && matchesLegLookup(l.loadingFor, from, to, voyageDate)) && !!a?.found;
   const legInput = React.useCallback((key: "ballast" | "laden", from: string | null, to: string | null, l: LegState, a: RouteLegResult | null): SeaLegInput => {
-    if (usesCurrentManual(l, from, to)) return { key, from, to, nm: num(l.manualNm), ecaNm: num(l.manualEcaNm) ?? 0, method: "manual", manual: { actorUserId: actor, reason: l.manualReason.trim(), at: sessionAt } };
+    if (usesCurrentManual(l, from, to)) {
+      if (!reasonGiven(l.manualReason)) return { key, from, to, nm: null, ecaNm: null, method: "none" };
+      return { key, from, to, nm: num(l.manualNm), ecaNm: num(l.manualEcaNm) ?? 0, method: "manual", manual: { actorUserId: actor, reason: l.manualReason.trim(), at: sessionAt } };
+    }
     if (!a?.found || !from || !to) return { key, from, to, nm: null, ecaNm: null, method: "none" };
     return { key, from, to, nm: a.nm, ecaNm: a.method === "waypoints" ? a.ecaNm : null, method: a.method === "waypoints" ? "waypoints" : "distance_only", routeSource: a.source, routeVerified: a.verified, ecaConfidence: a.geometryConfidence, canalNm: a.chokepoints.includes("SUEZ") ? settings.suez.nm : null };
   }, [actor, sessionAt, settings.suez.nm]);
@@ -161,7 +169,7 @@ export function VoyageEstimatorV2({ vessels, cargos, settings, settingsSource, s
       return { usd: Number(est.usdTotal), source: "tariff", estimateId: est.id, coverage: est.coverage };
     }
     const usd = num(usdStr);
-    return usd == null ? { usd: null, source: "none" } : { usd, source: "manual", manual: { actorUserId: actor, reason: reason.trim(), at: sessionAt } };
+    return usd == null || !reasonGiven(reason) ? { usd: null, source: "none" } : { usd, source: "manual", manual: { actorUserId: actor, reason: reason.trim(), at: sessionAt } };
   }, [actor, sessionAt]);
   const qty = cargo?.qty.max ?? cargo?.qty.min ?? 0;
   const portsDaHref = voyagePdaHref({
@@ -345,7 +353,7 @@ export function VoyageEstimatorV2({ vessels, cargos, settings, settingsSource, s
     L.push("FUEL"); estimate.fuel.lines.forEach((f) => L.push(`  ${f.productKey.padEnd(10)} ${fmtMT(f.mt).padStart(8)} MT × ${f.usdMt != null ? `$${f.usdMt}/MT` : "no price"} [${f.status}${f.pricePort ? ` @ ${f.pricePort}` : ""}${f.priceAsOf ? ` ${f.priceAsOf}` : ""}] = ${fmtUSD2(f.usd)}`));
     L.push(`  Total fuel ${fmtUSD2(estimate.fuel.totalUsd)} (${fmtMT(estimate.fuel.pricedMt)} of ${fmtMT(estimate.fuel.totalMt)} MT priced)`, "");
     L.push("COSTS", `  Fuel ${fmtUSD2(c.fuel.usd)} [${c.fuel.status}]`, `  Suez transit ${c.canal.required ? `${fmtUSD2(c.canal.usd)} [${c.canal.status}]` : "not required"}`, `  Load port DA ${fmtUSD2(c.pdaLoad.usd)} [${c.pdaLoad.status}]`, `  Discharge port DA ${fmtUSD2(c.pdaDisch.usd)} [${c.pdaDisch.status}]`, `  Extras ${fmtUSD2(c.extrasUsd)}`, `  Voyage costs ${fmtUSD2(c.voyageCostsUsd)}`, `  Running cost ${fmtUSD2(c.opexUsd)} (class ${estimate.opex.vesselClass}${estimate.opex.classAssumed ? " assumed" : ""} · ${fmtUSD2(estimate.opex.usdDay)}/day × ${fmtDays(estimate.days.total)} d)`, `  TOTAL ${fmtUSD2(c.totalUsd)}${c.complete ? "" : " — INCOMPLETE (unavailable parts excluded)"}`, "");
-    if (estimate.revenue) L.push("REVENUE", `  Gross freight ${fmtUSD2(estimate.revenue.grossFreightUsd)}`, `  Commission ${fmtUSD2(estimate.revenue.commissionUsd)}`, `  Net freight ${fmtUSD2(estimate.revenue.netFreightUsd)}`, `  TCE ${fmtUSD2(estimate.revenue.tceUsdDay)} / day`, `  Result after running cost ${fmtUSD2(estimate.revenue.resultAfterOpexUsd)}`, "");
+    if (estimate.revenue) L.push("REVENUE", `  Gross freight ${fmtUSD2(estimate.revenue.grossFreightUsd)}`, `  Commission ${fmtUSD2(estimate.revenue.commissionUsd)}`, `  Net freight ${fmtUSD2(estimate.revenue.netFreightUsd)}`, c.complete ? `  TCE ${fmtUSD2(estimate.revenue.tceUsdDay)} / day` : "  TCE not computable until every cost is priced", c.complete ? `  Result after running cost ${fmtUSD2(estimate.revenue.resultAfterOpexUsd)}` : "  Result after running cost not computable", "");
     if (estimate.unavailable.length) { L.push("UNAVAILABLE"); estimate.unavailable.forEach((u) => L.push(`  - ${u.code}: ${u.reason}`)); }
     if (estimate.assumptions.length) { L.push("ASSUMPTIONS"); estimate.assumptions.forEach((a) => L.push(`  - ${a}`)); }
     if (estimate.warnings.length) { L.push("WARNINGS"); estimate.warnings.forEach((w) => L.push(`  - ${w}`)); }
@@ -413,7 +421,7 @@ export function VoyageEstimatorV2({ vessels, cargos, settings, settingsSource, s
                 <div className="ve-result"><div className="ve-result__k">Total voyage days{assumed("sea", "port", "canal")}</div><div className="ve-result__v ve-result__v--navy">{estimate ? fmtDays(estimate.days.total) : "—"}</div></div>
                 <div className="ve-result"><div className="ve-result__k">Total bunker cost</div><div className={`ve-result__v ${fuelUsd != null ? "ve-result__v--amber" : "is-unavailable"}`}>{fmtUSD(fuelUsd)}</div></div>
                 <div className="ve-result"><div className="ve-result__k">Gross freight</div><div className={`ve-result__v ${estimate?.revenue ? "ve-result__v--green" : "is-unavailable"}`}>{estimate?.revenue ? fmtUSD(estimate.revenue.grossFreightUsd) : "—"}</div></div>
-                <div className="ve-result ve-result--tce"><div className="ve-result__k">{estimate?.revenue ? "TCE estimate" : "Running cost / day"}</div><div className="ve-result__v">{estimate ? (estimate.revenue ? fmtUSD(estimate.revenue.tceUsdDay) : fmtUSD(estimate.opex.usdDay)) : "—"}<span className="ve-result__unit">/day</span></div></div>
+                <div className="ve-result ve-result--tce"><div className="ve-result__k">{estimate?.revenue ? "TCE estimate" : "Running cost / day"}</div><div className="ve-result__v">{estimate ? (estimate.revenue ? (c && !c.complete ? "—" : fmtUSD(estimate.revenue.tceUsdDay)) : fmtUSD(estimate.opex.usdDay)) : "—"}<span className="ve-result__unit">{estimate?.revenue && c && !c.complete ? "incomplete" : "/day"}</span></div></div>
               </div>
 
               <div className="ve-upper">
@@ -568,13 +576,13 @@ export function VoyageEstimatorV2({ vessels, cargos, settings, settingsSource, s
                       <div className="ve-pl-inputs">
                         <PdaPicker label="Saved PDA · load" options={pdaOptions.load} value={voy.pdaLoadEstimate} onChange={(id) => setVo({ pdaLoadEstimate: id })} />
                         <label className="vy-field"><span>or manual (USD)</span><input type="number" min="0" value={voy.pdaLoadEstimate ? "" : voy.pdaLoad} disabled={!!voy.pdaLoadEstimate} onChange={(e) => setVo({ pdaLoad: e.target.value })} placeholder={voy.pdaLoadEstimate ? "from the PDA estimate" : "not entered → unavailable"} aria-label="Load port DA (USD, manual)" /></label>
-                        {voy.pdaLoad.trim() !== "" && !voy.pdaLoadEstimate && <label className="vy-field vy-field--wide"><span>Reason · load DA</span><input value={voy.pdaLoadReason} onChange={(e) => setVo({ pdaLoadReason: e.target.value })} placeholder="e.g. agent proforma 3 Oct" aria-label="Load DA reason" /></label>}
+                        {voy.pdaLoad.trim() !== "" && !voy.pdaLoadEstimate && <label className="vy-field vy-field--wide"><span>Reason · load DA</span><input value={voy.pdaLoadReason} onChange={(e) => setVo({ pdaLoadReason: e.target.value })} placeholder="e.g. agent proforma 3 Oct" aria-label="Load DA reason" />{!reasonGiven(voy.pdaLoadReason) && <small className="is-unavailable">{REASON_PENDING}</small>}</label>}
                       </div>
                       <div className="ve-pl-row"><span>POD PDA, {cargo.route.podName || podCode}<small className="ve-linked-src">{voy.pdaDischEstimate ? "from a saved Ports Cost estimate" : "manual agent figure"}</small></span>{c ? pdaMoney(c.pdaDisch, "not entered — unavailable") : <span>—</span>}</div>
                       <div className="ve-pl-inputs">
                         <PdaPicker label="Saved PDA · discharge" options={pdaOptions.disch} value={voy.pdaDischEstimate} onChange={(id) => setVo({ pdaDischEstimate: id })} />
                         <label className="vy-field"><span>or manual (USD)</span><input type="number" min="0" value={voy.pdaDischEstimate ? "" : voy.pdaDisch} disabled={!!voy.pdaDischEstimate} onChange={(e) => setVo({ pdaDisch: e.target.value })} placeholder={voy.pdaDischEstimate ? "from the PDA estimate" : "not entered → unavailable"} aria-label="Disch port DA (USD, manual)" /></label>
-                        {voy.pdaDisch.trim() !== "" && !voy.pdaDischEstimate && <label className="vy-field vy-field--wide"><span>Reason · disch DA</span><input value={voy.pdaDischReason} onChange={(e) => setVo({ pdaDischReason: e.target.value })} placeholder="e.g. Ports DA calculator figure" aria-label="Discharge DA reason" /></label>}
+                        {voy.pdaDisch.trim() !== "" && !voy.pdaDischEstimate && <label className="vy-field vy-field--wide"><span>Reason · disch DA</span><input value={voy.pdaDischReason} onChange={(e) => setVo({ pdaDischReason: e.target.value })} placeholder="e.g. Ports DA calculator figure" aria-label="Discharge DA reason" />{!reasonGiven(voy.pdaDischReason) && <small className="is-unavailable">{REASON_PENDING}</small>}</label>}
                       </div>
                       <div className="ve-pl-row ve-pl-row--linked"><span>Suez Canal transit{suezRequired && <small className="ve-linked-src">from Suez Canal Toll</small>}</span>{c ? (c.canal.required ? pdaMoney(c.canal, "unavailable") : <span className="is-muted">Not applicable</span>) : <span>—</span>}</div>
                       <div className="vy-muted">Choose a saved Ports Cost estimate per port (a published tariff reads trusted, a partial one fallback), or enter an agent quote with its reason (labelled manual). <Link href={portsDaHref} className="sz-link">Ports Cost Estimator →</Link></div>
@@ -599,11 +607,11 @@ export function VoyageEstimatorV2({ vessels, cargos, settings, settingsSource, s
                       <div className="ve-pl-row is-grand"><span>NET FREIGHT</span><span>{fmtUSD(estimate.revenue.netFreightUsd)}</span></div>
                       <div className="ve-spacer" />
                       <div className="ve-pl-section">Quick analysis</div>
-                      <div className="ve-pl-row"><span>TCE (net − voyage costs) ÷ days</span><span className="is-auto">{fmtUSD(estimate.revenue.tceUsdDay)} / day</span></div>
+                      <div className="ve-pl-row"><span>TCE (net − voyage costs) ÷ days</span>{c && !c.complete ? <span className="is-unavailable">not computable until every cost is priced</span> : <span className="is-auto">{fmtUSD(estimate.revenue.tceUsdDay)} / day</span>}</div>
                       <div className="ve-pl-row"><span>Net per voyage day</span><span className="is-auto">{estimate.days.total > 0 ? fmtUSD(estimate.revenue.netFreightUsd / estimate.days.total) : "—"}</span></div>
                       <div className="ve-pl-row"><span>Bunker share of expenses</span><span className="is-auto">{pct(fuelUsd, c?.voyageCostsUsd)}</span></div>
                       <div className="ve-pl-row"><span>PDA share of expenses</span><span className="is-auto">{c && c.pdaLoad.usd != null && c.pdaDisch.usd != null ? pct(c.pdaLoad.usd + c.pdaDisch.usd, c.voyageCostsUsd) : "—"}</span></div>
-                      <div className="ve-pl-row is-subtotal"><span>Result after running cost</span><span className={estimate.revenue.resultAfterOpexUsd >= 0 ? "is-auto" : "is-amber"}>{fmtUSD(estimate.revenue.resultAfterOpexUsd)}</span></div>
+                      <div className="ve-pl-row is-subtotal"><span>Result after running cost</span>{c && !c.complete ? <span className="is-unavailable">not computable</span> : <span className={estimate.revenue.resultAfterOpexUsd >= 0 ? "is-auto" : "is-amber"}>{fmtUSD(estimate.revenue.resultAfterOpexUsd)}</span>}</div>
                     </>
                   ) : <div className="ve-pl-row"><span className="is-unavailable">Enter a freight rate on the cargo card to see the revenue and TCE.</span><span>—</span></div>}
                 </div>
@@ -666,7 +674,7 @@ function LegEditor({ title, from, to, leg, auto, loading, onChange, hidden }: { 
         <label className="vy-field"><span>NM</span><input type="number" min="0" value={manualFactsCurrent ? leg.manualNm : ""} onChange={(e) => updateManual({ manualNm: e.target.value })} disabled={!manualSelected} aria-label="NM" /></label>
         <label className="vy-field"><span>of which ECA NM</span><input type="number" min="0" value={manualFactsCurrent ? leg.manualEcaNm : ""} onChange={(e) => updateManual({ manualEcaNm: e.target.value })} disabled={!manualSelected} aria-label="of which ECA NM" /></label>
       </div>
-      {manualSelected && <label className="vy-field vy-reason"><span>Reason for the manual distance</span><input value={leg.manualReason} onChange={(e) => updateManual({ manualReason: e.target.value })} placeholder="e.g. owner's distance table, 3 Oct" aria-label="Reason" /></label>}
+      {manualSelected && <label className="vy-field vy-reason"><span>Reason for the manual distance</span><input value={leg.manualReason} onChange={(e) => updateManual({ manualReason: e.target.value })} placeholder="e.g. owner's distance table, 3 Oct" aria-label="Reason" />{!reasonGiven(leg.manualReason) && <small className="is-unavailable">{REASON_PENDING}</small>}</label>}
     </div>
   );
 }

@@ -20,6 +20,8 @@ import {
   type MarketVesselRow,
 } from "@/sdk/app/market";
 
+export const metadata = { title: "Cargo · Arab ShipBroker" };
+
 export default async function CargoDetailPage({
   params,
 }: {

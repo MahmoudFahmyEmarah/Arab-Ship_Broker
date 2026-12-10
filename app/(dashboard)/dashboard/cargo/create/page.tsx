@@ -2,6 +2,8 @@ import { CargoForm } from "@/components/cargo/CargoForm";
 import { ProfileGuard } from "@/components/ProfileGuard";
 import { PostingAsChip } from "@/components/portal/PostingAsChip";
 
+export const metadata = { title: "Post Cargo · Arab ShipBroker" };
+
 export default function CreateCargoPage() {
   return (
     <ProfileGuard requires="cargo">

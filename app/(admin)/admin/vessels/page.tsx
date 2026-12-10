@@ -22,6 +22,8 @@ const SCOPE_COLORS: Record<string, string> = {
   "Out of Scope": "text-asb-gray-500 bg-asb-gray-50 border-asb-gray-200",
 };
 
+export const metadata = { title: "Vessel intel · Admin" };
+
 export default async function AdminVesselsPage({
   searchParams,
 }: {

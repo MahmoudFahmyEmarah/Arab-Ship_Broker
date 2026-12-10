@@ -5,6 +5,7 @@
 // activity log. Every panel renders the masked read model as the server sent
 // it and issues commands through the room's runner.
 import * as React from "react";
+import { searchOrganizations, type OrgSearchResult } from "@/app/(dashboard)/dashboard/account/company-actions";
 import Link from "next/link";
 import type { FixtureEventView, FixtureRoomView } from "@/lib/fixture-room/types";
 import { relativeTime, shortDateTime } from "@/lib/fixture-room/format";
@@ -31,6 +32,16 @@ export function CounterpartyCard({ view, run, busy, actForPartyId }: { view: Fix
   const [inviteOpen, setInviteOpen] = React.useState(false);
   const [inviteId, setInviteId] = React.useState("");
   const [inviteKind, setInviteKind] = React.useState<"org" | "user">("org");
+  const [orgQuery, setOrgQuery] = React.useState("");
+  const [orgHits, setOrgHits] = React.useState<OrgSearchResult[]>([]);
+  const [pickedOrg, setPickedOrg] = React.useState<OrgSearchResult | null>(null);
+  React.useEffect(() => {
+    const q = orgQuery.trim();
+    if (inviteKind !== "org" || q.length < 2 || pickedOrg) { setOrgHits([]); return; }
+    let live = true;
+    const t = setTimeout(() => { void searchOrganizations(q).then((rows) => { if (live) setOrgHits(rows.slice(0, 8)); }); }, 250);
+    return () => { live = false; clearTimeout(t); };
+  }, [orgQuery, inviteKind, pickedOrg]);
   // A principal invites onto its own side only. A mediator has no side of its own, so it
   // must name one explicitly each time: nothing is inferred, and nothing is preselected,
   // so a viewer can never be granted a side's private visibility by default (C2O-012 item 2).
@@ -93,16 +104,44 @@ export function CounterpartyCard({ view, run, busy, actForPartyId }: { view: Fix
           <div className="fx-fields" style={{ marginTop: 6 }}>
             <div className="fx-field" style={{ flex: "0 0 120px" }}>
               <label htmlFor="fx-invite-kind">Invite by</label>
-              <select id="fx-invite-kind" value={inviteKind} onChange={(e) => setInviteKind(e.target.value as "org" | "user")}><option value="org">Organisation id</option><option value="user">Member id</option></select>
+              <select id="fx-invite-kind" value={inviteKind} onChange={(e) => setInviteKind(e.target.value as "org" | "user")}><option value="org">Company</option><option value="user">Member id</option></select>
             </div>
-            <div className="fx-field"><label htmlFor="fx-invite-id">Id</label><input id="fx-invite-id" value={inviteId} onChange={(e) => setInviteId(e.target.value)} placeholder="uuid" /></div>
+            {inviteKind === "org" && (
+              <div className="fx-field" style={{ position: "relative" }}>
+                <label htmlFor="fx-invite-search">Find a company</label>
+                {pickedOrg ? (
+                  <div data-testid="invite-picked" style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                    <strong>{pickedOrg.name}</strong>
+                    <button type="button" className="fx-link" onClick={() => { setPickedOrg(null); setInviteId(""); setOrgQuery(""); }}>Change</button>
+                  </div>
+                ) : (
+                  <input id="fx-invite-search" value={orgQuery} onChange={(e) => setOrgQuery(e.target.value)} placeholder="Type at least 2 letters of the company name" autoComplete="off" />
+                )}
+                {!pickedOrg && orgHits.length > 0 && (
+                  <ul role="listbox" data-testid="invite-hits" style={{ listStyle: "none", margin: "2px 0 0", padding: 0, border: "var(--bd)", background: "var(--asb-white)", maxHeight: 180, overflow: "auto" }}>
+                    {orgHits.map((o) => (
+                      <li key={o.id} role="option" aria-selected="false">
+                        <button type="button" className="fx-link" style={{ display: "block", width: "100%", textAlign: "left", padding: "5px 8px" }}
+                          onClick={() => { setPickedOrg(o); setInviteId(o.id); setOrgHits([]); }}>
+                          {o.name}{o.country ? ` · ${o.country}` : ""}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+            <details style={{ flex: "1 0 100%" }}>
+              <summary className="nr-muted" style={{ cursor: "pointer" }}>{inviteKind === "org" ? "Or paste a company id" : "Paste the member's id"}</summary>
+              <div className="fx-field"><label htmlFor="fx-invite-id">Id</label><input id="fx-invite-id" value={inviteId} onChange={(e) => { setInviteId(e.target.value); setPickedOrg(null); }} placeholder="uuid" /></div>
+            </details>
           </div>
           <div className="fx-acts2" style={{ marginTop: 6 }}>
             <button type="button" className="asb-btn" data-testid="invite-submit" disabled={busy || !inviteSide || !/^[0-9a-f-]{36}$/i.test(inviteId)} onClick={() => {
               if (!inviteSide) return;
               void run("invite", (b) => ({
                 ...b, side: inviteSide, capacity: "viewer", orgId: inviteKind === "org" ? inviteId : null, userId: inviteKind === "user" ? inviteId : null,
-              })).then((ok) => { if (ok) { setInviteId(""); setMediatorSide(null); } });
+              })).then((ok) => { if (ok) { setInviteId(""); setMediatorSide(null); setPickedOrg(null); setOrgQuery(""); } });
             }}>{inviteSide ? `Invite as ${inviteSide} viewer` : "Choose a side first"}</button>
             <span className="nr-muted">{ownSide ? "Colleagues of your organisation already have access; use this for another firm." : "The side is required every time; nothing is assumed."}</span>
           </div>
@@ -169,6 +208,7 @@ export function SubjectsRail({ view, run, busy, actForPartyId, now }: { view: Fi
   const caps = view.viewer.capabilities;
   const [title, setTitle] = React.useState("");
   const [side, setSide] = React.useState<"" | "cargo" | "vessel" | "mediator">("");
+  const [due, setDue] = React.useState("");
   const lifted = view.subjects.filter((s) => s.status === "lifted").length;
   const onSubs = view.room.status === "on_subjects";
   const [prompt, setPrompt] = React.useState<PromptConfig | null>(null);
@@ -260,10 +300,14 @@ export function SubjectsRail({ view, run, busy, actForPartyId, now }: { view: Fi
               <label htmlFor="fx-subject-side">Responsible</label>
               <select id="fx-subject-side" value={side} onChange={(e) => setSide(e.target.value as typeof side)}><option value="">either side</option><option value="cargo">cargo side</option><option value="vessel">vessel side</option><option value="mediator">mediator</option></select>
             </div>
+            <div className="fx-field" style={{ flex: "0 0 140px" }}>
+              <label htmlFor="fx-subject-due">Deadline (17:00 UTC)</label>
+              <input id="fx-subject-due" type="date" value={due} min={new Date().toISOString().slice(0, 10)} onChange={(e) => setDue(e.target.value)} />
+            </div>
           </div>
           <div className="fx-acts2" style={{ marginTop: 6 }}>
             <button type="button" className="asb-btn" disabled={busy || title.trim().length === 0} data-testid="subject-add"
-              onClick={() => run("addSubject", (b) => ({ ...b, title: title.trim(), description: null, responsibleSide: side || null, deadlineAt: null })).then((ok) => { if (ok) { setTitle(""); setSide(""); } })}>Add subject</button>
+              onClick={() => run("addSubject", (b) => ({ ...b, title: title.trim(), description: null, responsibleSide: side || null, deadlineAt: due ? `${due}T17:00:00Z` : null })).then((ok) => { if (ok) { setTitle(""); setSide(""); setDue(""); } })}>Add subject</button>
           </div>
         </div>
       )}

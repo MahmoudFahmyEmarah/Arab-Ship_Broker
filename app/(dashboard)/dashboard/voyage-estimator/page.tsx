@@ -11,7 +11,7 @@ import { loadFuelIndex, voyageFuelProducts } from "@/lib/voyage/fuel-source";
 import { voyageOptionFromAdminRow, voyageOptionFromView, type AdminVoyageVesselRow, type VoyageVesselOption } from "@/lib/voyage/vessel-options";
 import type { SuezTariffContextResult } from "@/lib/suez/types";
 
-export const metadata = { title: "Voyage Cost Estimator Arab ShipBroker" };
+export const metadata = { title: "Voyage Cost Estimator · Arab ShipBroker" };
 export const dynamic = "force-dynamic";
 
 // Admins pick from every current position with its hull and listing facts;

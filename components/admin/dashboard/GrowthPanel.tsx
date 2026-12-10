@@ -22,7 +22,7 @@ export function GrowthPanel({ feed, range, now, stale, vercel }: { feed: Dashboa
         <Tile label="Group Mail" href="/admin/group-mail"
           value={<>{fmtInt(gm.campaigns)} <small>campaigns</small></>}
           sub={`${fmtInt(gm.sent_ok)} of ${fmtInt(gm.recipients)} delivered · ${fmtInt(gm.sent_fail)} failed · ${fmtInt(gm.in_range)} in ${RANGE_LABEL[range]}`} />
-        <Tile label="Market Insights" href="/insights" tone={ins.subscribers === 0 ? "amber" : undefined}
+        <Tile label="Market Insights" href="/market-insights" tone={ins.subscribers === 0 ? "amber" : undefined}
           value={<>{fmtInt(ins.editions)} <small>editions · {ins.last_week ?? "—"}</small></>}
           delta={ins.subscribers === 0 ? "0 subscribers — gap" : `${fmtInt(ins.subscribers)} subscribers`} deltaLevel={ins.subscribers === 0 ? "warn" : "ok"} />
         <Tile label="Contact messages" href="/admin/messages"

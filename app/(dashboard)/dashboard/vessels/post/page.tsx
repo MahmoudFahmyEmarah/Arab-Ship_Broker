@@ -8,6 +8,8 @@ import "@/components/ledger/ledger.css";
 // vessel (or TBN) and post her open position in a single submit. Replaces both
 // /dashboard/vessels/register and /dashboard/vessels/[id]/availability/new;
 // the legacy pages stay reachable until sign-off.
+export const metadata = { title: "Post Position · Arab ShipBroker" };
+
 export default function PostVesselLedgerPage() {
   return (
     <ProfileGuard requires="vessel">

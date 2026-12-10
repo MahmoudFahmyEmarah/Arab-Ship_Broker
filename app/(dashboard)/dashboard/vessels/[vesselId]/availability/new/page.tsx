@@ -13,6 +13,8 @@ interface PageProps {
   params: Promise<{ vesselId: string }>;
 }
 
+export const metadata = { title: "Post Position · Arab ShipBroker" };
+
 export default async function NewAvailabilityPage({ params }: PageProps) {
   const { vesselId } = await params;
   const UUID_RE =

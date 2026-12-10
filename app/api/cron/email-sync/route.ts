@@ -50,7 +50,7 @@ import { RunSettler } from "@/lib/sync/email/finalize";
 import type { SyncEvent } from "@/lib/sync/email/types";
 import { classifyRunOutcome, isDue, nextRunAt, specFromRow, type ScheduleOutcome } from "@/lib/sync/email/schedule";
 import { addBatch, autoCommitBatch, autoCommitBatches, describeAutoCommit, emptyOutcome, pendingPublishes, type AutoCommitOutcome } from "@/lib/sync/auto-commit";
-import { startJobRun } from "@/lib/jobs/runs";
+import { noteJobWake, startJobRun } from "@/lib/jobs/runs";
 import { logAudit, requestContext } from "@/lib/admin/data-sync-audit";
 
 export const runtime = "nodejs";
@@ -72,6 +72,8 @@ const MAX_RETRIES = 6;
 export async function GET(req: NextRequest) {
   const isVercelCron = cronTrigger(req.headers) === "cron"; // label only
   if (!engineSecretOk(req.headers.get("authorization"))) {
+    // a wake the platform could not authenticate is the commonest silent failure (CRON_SECRET missing or wrong)
+    if (isVercelCron) await noteJobWake(getSupabaseAdminClient(), "email-sync-wake", "unauthorized: CRON_SECRET missing or wrong on this deployment");
     return NextResponse.json({ ok: false, error: "unauthorized" }, { status: 401 });
   }
   const sb = getSupabaseAdminClient();
@@ -93,8 +95,8 @@ export async function GET(req: NextRequest) {
     schedule_anchor_at?: string | null; schedule_retry_count?: number | null;
   } & Parameters<typeof specFromRow>[0]) | null;
   const spec = specFromRow(c);
-  if (!c?.is_enabled) return NextResponse.json({ ok: true, skipped: "inbox disabled" });
-  if (!spec.enabled) return NextResponse.json({ ok: true, skipped: "schedule off" });
+  if (!c?.is_enabled) { await noteJobWake(sb, "email-sync-wake", "inbox disabled"); return NextResponse.json({ ok: true, skipped: "inbox disabled" }); }
+  if (!spec.enabled) { await noteJobWake(sb, "email-sync-wake", "schedule off (Data Sync → Connections → Run automatically)"); return NextResponse.json({ ok: true, skipped: "schedule off" }); }
 
   const now = new Date();
   const t0 = now.getTime();
@@ -125,7 +127,10 @@ export async function GET(req: NextRequest) {
   // An enabled schedule with no next run (a restore, a direct edit) would never run: it is due now, and the
   // outcome below gives it its slot.
   const due = next === null ? true : isDue(next);
-  if (!force && !due) return NextResponse.json({ ok: true, skipped: "not due", next_run_at: next?.toISOString() ?? null, owed: owedView });
+  if (!force && !due) {
+    await noteJobWake(sb, "email-sync-wake", `not due until ${next?.toISOString() ?? "?"}`, { next_run_at: next?.toISOString() ?? null });
+    return NextResponse.json({ ok: true, skipped: "not due", next_run_at: next?.toISOString() ?? null, owed: owedView });
+  }
 
   // every batch the run stages (one per page), and what was published of each
   const staged: string[] = [];

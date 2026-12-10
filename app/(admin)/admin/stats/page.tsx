@@ -49,6 +49,8 @@ function BreakdownCard({ title, items, accent = "ocean" }: { title: string; item
   );
 }
 
+export const metadata = { title: "Analytics · Admin" };
+
 export default async function AdminStatsPage() {
   await requireAdmin({ section: "stats" });
   const supabase = await getAdminSupabaseClient();

@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 
 import { AdminPageHeader } from "@/components/admin/AdminPageHeader";
 import { requireAdmin } from "@/lib/admin/require-admin";
+import { PortSearchField } from "@/components/ports/PortSearchField";
 import { PDA_SERVICE_LABELS } from "@/lib/pda/ports-workspace";
 import { PDA_ROUTE_SERVICE_CODES } from "@/lib/pda/route-types";
 import { getSupabaseAdminClient } from "@/lib/supabase/admin";
@@ -10,6 +11,8 @@ import { pdaAdminListAgencies, pdaAdminListQuoteRequests } from "@/sdk/app/pda";
 import { recordAgencyQuote, setPortAgent, upsertAgency } from "./actions";
 
 export const dynamic = "force-dynamic";
+
+export const metadata = { title: "Port agents · Admin" };
 
 export default async function PortAgentsPage({ searchParams }: { searchParams: Promise<{ message?: string; error?: string }> }) {
   const actor = await requireAdmin({ section: "portagents" });
@@ -51,10 +54,8 @@ export default async function PortAgentsPage({ searchParams }: { searchParams: P
             <option value="">Agency</option>
             {agencies.map((a) => <option key={a.agencyId} value={a.agencyId}>{a.displayName}{a.status === "suspended" ? " (suspended)" : ""}</option>)}
           </select>
-          <select name="portLocode" required defaultValue="">
-            <option value="">Verified port</option>
-            {(ports ?? []).map((p) => <option key={p.locode} value={p.locode}>{p.trade_name} · {p.locode}</option>)}
-          </select>
+          <PortSearchField name="portLocode" required ariaLabel="Verified port"
+            options={(ports ?? []).map((p) => ({ locode: p.locode, name: p.trade_name, country: p.country }))} />
           <fieldset className="adm-checks">
             <legend>Services it quotes</legend>
             {PDA_ROUTE_SERVICE_CODES.map((code) => <label key={code}><input type="checkbox" name="services" value={code}/> {PDA_SERVICE_LABELS[code]}</label>)}

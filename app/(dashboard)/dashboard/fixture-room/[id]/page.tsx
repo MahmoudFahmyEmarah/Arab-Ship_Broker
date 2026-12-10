@@ -5,7 +5,7 @@ import { isFixtureError } from "@/lib/fixture-room/errors";
 import { loadFixtureRoom } from "../actions";
 import "@/components/fixture-room/fixture-room.css";
 
-export const metadata = { title: "Fixture Room Arab ShipBroker" };
+export const metadata = { title: "Fixture Room · Arab ShipBroker" };
 export const dynamic = "force-dynamic";
 
 // The room. The server renders the masked read model for the signed-in
